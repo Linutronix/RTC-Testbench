@@ -209,6 +209,26 @@ void *tc_tx_gen_thread(void *data)
 	return NULL;
 }
 
+static void tc_frame_start(const struct traffic_class_config *conf, unsigned char **frame,
+			   size_t *len)
+{
+	/*
+	 * In case both AF_XDP and Tx Launch Time or Tx HW Timestamp are enabled the payload
+	 * starts at: frame_data + sizeof(struct xsk_tx_metadata)
+	 */
+#if defined(HAVE_XDP_TX_TIME) || defined(TX_TIMESTAMP)
+	if (conf->socket_type == SOCKET_TYPE_AF_XDP &&
+	    (conf->tx_time_enabled || conf->tx_hwtstamp_enabled)) {
+		*frame += sizeof(struct xsk_tx_metadata);
+		*len -= sizeof(struct xsk_tx_metadata);
+	}
+#else
+	(void)conf;
+	(void)frame;
+	(void)len;
+#endif
+}
+
 static void tc_initialize_frames(struct thread_context *ctx, unsigned char *frame_data,
 				 size_t num_frames, const unsigned char *source,
 				 const unsigned char *destination)
@@ -220,19 +240,8 @@ static void tc_initialize_frames(struct thread_context *ctx, unsigned char *fram
 		unsigned char *frame = frame_idx(frame_data, i);
 		size_t frame_length = MAX_FRAME_SIZE;
 
-		/*
-		 * In case both AF_XDP and Tx Launch Time or Tx HW Timestamp are enabled the payload
-		 * starts at: frame_data + sizeof(struct xsk_tx_metadata)
-		 */
-#if defined(HAVE_XDP_TX_TIME) || defined(TX_TIMESTAMP)
-		const struct traffic_class_config *conf = ctx->conf;
-
-		if (conf->socket_type == SOCKET_TYPE_AF_XDP &&
-		    (conf->tx_time_enabled || conf->tx_hwtstamp_enabled)) {
-			frame += sizeof(struct xsk_tx_metadata);
-			frame_length -= sizeof(struct xsk_tx_metadata);
-		}
-#endif
+		/* Apply XDP TxMetaData offset */
+		tc_frame_start(ctx->conf, &frame, &frame_length);
 
 		desc->ops.initialize_frame(ctx, frame, frame_length, source, destination);
 	}
@@ -432,7 +441,6 @@ void *tc_tx_thread(void *data)
 			     conf->l2_destination);
 
 	prepare_openssl(security_context);
-	tc_initialize_frames(ctx, ctx->frame_copy, 1, ctx->source, conf->l2_destination);
 
 	ret = get_thread_start_time(app_config.application_tx_base_offset_ns, &wakeup_time);
 	if (ret) {
@@ -524,7 +532,6 @@ void *tc_xdp_tx_thread(void *data)
 			     conf->l2_destination);
 
 	prepare_openssl(security_context);
-	tc_initialize_frames(ctx, ctx->frame_copy, 1, ctx->source, conf->l2_destination);
 
 	ret = get_thread_start_time(app_config.application_tx_base_offset_ns, &wakeup_time);
 	if (ret) {
@@ -782,6 +789,9 @@ int tc_threads_create(struct thread_context *ctx)
 		ret = -ENOMEM;
 		goto err_payload;
 	}
+
+	ctx->desc->ops.initialize_frame(ctx, ctx->frame_copy, MAX_FRAME_SIZE, ctx->source,
+					conf->l2_destination);
 
 	ctx->payload_pattern = ctx->frame_copy + sizeof(struct vlan_ethernet_header) +
 			       sizeof(struct profinet_secure_header);
