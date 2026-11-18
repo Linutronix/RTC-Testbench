@@ -118,7 +118,7 @@ steering) or modern `AF_XDP` (eBPF/XDP steering) sockets, selected per class by 
   **Adding a config option means adding one table row** — parsing, printing and freeing are all
   driven from these tables. The config is the source of truth for which classes run, cycle time,
   frame counts/sizes, VID/PCP, socket type, and security.
-- **`src/tc.c` / `src/tc.h`** — the generic traffic-class engine, and where most behaviour now
+- **`src/tc.c` / `src/tc.h`** — the generic traffic-class engine, and where most behaviour
   lives. It owns the shared thread routines (`tc_tx_thread`, `tc_rx_thread`, `tc_xdp_tx_thread`,
   `tc_xdp_rx_thread`, `tc_tx_gen_thread`), the cycle wait/sleep helpers, and
   `tc_threads_create()` / `tc_threads_wait_for_finish()` / `tc_threads_free()` which allocate every
@@ -129,9 +129,9 @@ steering) or modern `AF_XDP` (eBPF/XDP steering) sockets, selected per class by 
   - `enum tc_tx_model` — `TC_TX_CYCLIC` (TSN, RTC), `TC_TX_BURST` (RTA, DCP, LLDP, UDP — driven by
     `BurstPeriodNS` via a Tx-gen thread), `TC_TX_STANDALONE` (GenericL2, own `clock_nanosleep()`).
 - **`src/*_thread.c`** — one file per traffic class (`tsn`, `rtc`, `rta`, `dcp`, `lldp`, `layer2`).
-  These are now small registration shims: set `conf`/`frame_type`/`frame_id`, allocate and populate
+  These are small registration shims: set `conf`/`frame_type`/`frame_id`, allocate and populate
   `ctx->desc`, then call `tc_threads_create()`. Frame layout callbacks live here.
-  **`src/udp_thread.c` is the exception** — UDP uses ordinary L3 sockets and still carries its own
+  **`src/udp_thread.c` is the exception** — UDP uses ordinary L3 sockets and carries its own
   `udp_tx_thread_routine()` / `udp_rx_thread_routine()` and its own create/free path.
 - **`src/thread.h`** — the central `struct thread_context`: socket fd, XDP socket, frame buffers,
   mirror ring buffer, Tx/Rx security contexts, workload config, `conf`/`desc` pointers, and the
