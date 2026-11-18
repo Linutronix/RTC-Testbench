@@ -1546,6 +1546,15 @@ bool config_sanity_check(bool mirror_enabled)
 				name);
 			return false;
 		}
+		/* The frame number is limited by the meta data, which EtherCAT does not use. */
+		if (config_is_tc_active(i) &&
+		    app_config.classes[i].num_frames_per_cycle > META_DATA_MAX_FRAMES_PER_CYCLE &&
+		    !(i == GENERICL2_FRAME_TYPE &&
+		      app_config.classes[i].protocol_type == ETHERCAT_PROTOCOL_TYPE)) {
+			fprintf(stderr, "%sNumFramesPerCycle must not exceed %u!\n", name,
+				META_DATA_MAX_FRAMES_PER_CYCLE);
+			return false;
+		}
 	}
 	return true;
 }

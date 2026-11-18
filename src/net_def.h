@@ -72,6 +72,13 @@ struct vlan_header {
 	__be16 vlantci;
 } __attribute__((packed));
 
+/*
+ * The frame counter carries the frame number within a cycle. Only its lower 16 bits are used for
+ * that, which limits the number of frames per cycle.
+ */
+#define META_DATA_FRAME_NUMBER_BITS 16
+#define META_DATA_MAX_FRAMES_PER_CYCLE (1U << META_DATA_FRAME_NUMBER_BITS)
+
 /* MetaData for testing, error checking and coordination. */
 struct reference_meta_data {
 	__be32 frame_counter;

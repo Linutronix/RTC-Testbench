@@ -22,9 +22,11 @@
 /*
  * config.c references a few print/name helpers from the rest of the code base
  * (only from the config_print_*() path, which is not exercised here). Provide
- * minimal stubs so the parser can be tested in isolation.
+ * minimal stubs so the parser can be tested in isolation. The names are used
+ * by the error messages of config_sanity_check().
  */
-const char *stat_frame_type_names[NUM_FRAME_TYPES];
+const char *stat_frame_type_names[NUM_FRAME_TYPES] = {
+	"TsnHigh", "TsnLow", "Rtc", "Rta", "Dcp", "Lldp", "UdpHigh", "UdpLow", "GenericL2"};
 
 void print_payload_pattern(const char __unused *payload_pattern,
 			   size_t __unused payload_pattern_length)
@@ -477,6 +479,41 @@ static void test_defaults_pass_sanity_check(void __unused **state)
 	assert_true(config_sanity_check(false));
 }
 
+static void test_num_frames_per_cycle_limit(void __unused **state)
+{
+	assert_int_equal(config_set_defaults(false), 0);
+
+	assert_int_equal(load_config("TsnHighEnabled: true\n"
+				     "TsnHighNumFramesPerCycle: 65536\n"),
+			 0);
+	assert_true(config_sanity_check(false));
+
+	assert_int_equal(load_config("TsnHighNumFramesPerCycle: 65537\n"), 0);
+	assert_false(config_sanity_check(false));
+
+	/* Disabled classes are not checked. */
+	assert_int_equal(load_config("TsnHighEnabled: false\n"), 0);
+	assert_true(config_sanity_check(false));
+}
+
+static void test_num_frames_per_cycle_limit_ethercat(void __unused **state)
+{
+	assert_int_equal(config_set_defaults(false), 0);
+
+	/* EtherCAT frames carry no meta data, hence the limit does not apply. */
+	assert_int_equal(load_config("GenericL2Enabled: true\n"
+				     "GenericL2ProtocolType: EtherCAT\n"
+				     "GenericL2NumFramesPerCycle: 100000\n"),
+			 0);
+	assert_true(config_sanity_check(false));
+
+	assert_int_equal(load_config("GenericL2ProtocolType: L2\n"), 0);
+	assert_false(config_sanity_check(false));
+
+	assert_int_equal(load_config("GenericL2NumFramesPerCycle: 65536\n"), 0);
+	assert_true(config_sanity_check(false));
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -528,6 +565,9 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_nested_yaml_multiple_classes, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_string_default_is_replaced, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_defaults_pass_sanity_check, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_num_frames_per_cycle_limit, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_num_frames_per_cycle_limit_ethercat, setup,
+						teardown),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);
