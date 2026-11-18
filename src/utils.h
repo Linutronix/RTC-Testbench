@@ -117,24 +117,42 @@ void print_clockid(clockid_t clock);
 
 #define BIT(x) (1ULL << (x))
 
-/* Meta data handling */
+/*
+ * Meta data handling
+ *
+ * The sequence counter is converted into a 48 bit cycle counter and the frame number within the
+ * cycle. See struct reference_meta_data for the layout. The sequence counter is therefore only
+ * reconstructed modulo 2^48 * num_frames_per_cycle, which is never reached in practice.
+ */
 static inline uint64_t meta_data_to_sequence_counter(const struct reference_meta_data *meta,
 						     size_t num_frames_per_cycle)
 {
 	uint32_t frame_counter, cycle_counter;
+	uint64_t cycle;
 
 	frame_counter = be32toh(meta->frame_counter);
 	cycle_counter = be32toh(meta->cycle_counter);
 
-	return (uint64_t)cycle_counter * num_frames_per_cycle + frame_counter;
+	cycle = ((uint64_t)(frame_counter >> META_DATA_FRAME_NUMBER_BITS)
+		 << META_DATA_CYCLE_LOW_BITS) |
+		cycle_counter;
+
+	return cycle * num_frames_per_cycle + (frame_counter & META_DATA_FRAME_NUMBER_MASK);
 }
 
 static inline void sequence_counter_to_meta_data(struct reference_meta_data *meta,
 						 uint64_t sequence_counter,
 						 size_t num_frames_per_cycle)
 {
-	meta->frame_counter = htobe32(sequence_counter % num_frames_per_cycle);
-	meta->cycle_counter = htobe32(sequence_counter / num_frames_per_cycle);
+	uint32_t cycle_high, frame;
+	uint64_t cycle;
+
+	cycle = sequence_counter / num_frames_per_cycle;
+	frame = (sequence_counter % num_frames_per_cycle) & META_DATA_FRAME_NUMBER_MASK;
+	cycle_high = (cycle >> META_DATA_CYCLE_LOW_BITS) & META_DATA_CYCLE_HIGH_MASK;
+
+	meta->frame_counter = htobe32((cycle_high << META_DATA_FRAME_NUMBER_BITS) | frame);
+	meta->cycle_counter = htobe32((uint32_t)cycle);
 }
 
 static inline void tx_timestamp_to_meta_data(struct reference_meta_data *meta, uint64_t timestamp)

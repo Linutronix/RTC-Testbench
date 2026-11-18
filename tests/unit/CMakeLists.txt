@@ -43,3 +43,21 @@ target_link_libraries(config_test
   Threads::Threads)
 
 add_test(NAME config_test COMMAND config_test)
+
+add_executable(sequence_counter_test
+  sequence_counter_test.c)
+
+target_compile_options(sequence_counter_test PRIVATE -Wall -Wextra -Wno-sign-compare -Wshadow -std=gnu99 -Wvla)
+target_compile_definitions(sequence_counter_test PRIVATE -D_GNU_SOURCE)
+
+target_include_directories(sequence_counter_test PRIVATE
+  ${CMAKE_SOURCE_DIR}/src
+  ${PROJECT_BINARY_DIR}
+  ${CMOCKA_INCLUDE_DIRS}
+  ${LIBBPF_INCLUDE_DIRS}
+  ${LIBXDP_INCLUDE_DIRS}
+  ${LIBCRYPTO_INCLUDE_DIRS})
+
+target_link_libraries(sequence_counter_test ${CMOCKA_LIBRARIES})
+
+add_test(NAME sequence_counter_test COMMAND sequence_counter_test)

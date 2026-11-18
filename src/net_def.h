@@ -73,11 +73,18 @@ struct vlan_header {
 } __attribute__((packed));
 
 /*
- * The frame counter carries the frame number within a cycle. Only its lower 16 bits are used for
- * that, which limits the number of frames per cycle.
+ * The cycle counter is 48 bit wide. Its lower 32 bits are carried in cycle_counter. The frame
+ * counter carries the frame number within the cycle in its lower 16 bits and the upper 16 bits of
+ * the cycle counter in its upper 16 bits. For the first 2^32 cycles this is identical to plain 32
+ * bit counters. The 48 bit cycle counter wraps after 2^48 cycles (about 1115 years at 125 us).
  */
 #define META_DATA_FRAME_NUMBER_BITS 16
 #define META_DATA_MAX_FRAMES_PER_CYCLE (1U << META_DATA_FRAME_NUMBER_BITS)
+#define META_DATA_CYCLE_LOW_BITS 32
+#define META_DATA_FRAME_COUNTER_BITS 32
+#define META_DATA_CYCLE_HIGH_BITS (META_DATA_FRAME_COUNTER_BITS - META_DATA_FRAME_NUMBER_BITS)
+#define META_DATA_FRAME_NUMBER_MASK (META_DATA_MAX_FRAMES_PER_CYCLE - 1)
+#define META_DATA_CYCLE_HIGH_MASK ((1U << META_DATA_CYCLE_HIGH_BITS) - 1)
 
 /* MetaData for testing, error checking and coordination. */
 struct reference_meta_data {
