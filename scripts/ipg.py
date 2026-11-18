@@ -497,8 +497,12 @@ def process_pcap(file_name):
             if prio not in TrafficClasses:
                 TrafficClasses[prio] = TrafficClass(prio, "PCP " + str(prio))
 
-            sequenceCounter = int.from_bytes(pkt.load[2:6], "big")
-            cycleCounter = int.from_bytes(pkt.load[6:10], "big")
+            # MetaData of unsecured PROFINET frames, following the FrameId.
+            # FrameCounter: Bits 0-15 frame number, bits 16-31 cycle counter bits 32-47
+            sequenceCounter = int.from_bytes(pkt.load[4:6], "big")
+            cycleCounter = (
+                int.from_bytes(pkt.load[2:4], "big") << 32
+            ) | int.from_bytes(pkt.load[6:10], "big")
             # frameId = int.from_bytes(pkt.load[0:2], "big")
             # payloadStr = pkt.load[10:34].decode("utf-8")
             # print (prio, cycleCounter, sequenceCounter, frameId, payloadStr)

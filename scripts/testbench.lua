@@ -8,8 +8,12 @@ testbench_proto = Proto("Testbench", "Linux RealTime Communication Testbench Pro
 
 -- MetaData valid for all frames
 frame_id = ProtoField.uint16("Testbench.FrameId", "frame_id", base.HEX)
-frame_counter = ProtoField.uint32("Testbench.FrameCounter", "frame_counter", base.DEC)
+-- The frame counter carries the frame number within the cycle in its lower 16 bits and bits 32-47
+-- of the 48 bit cycle counter in its upper 16 bits.
+frame_counter = ProtoField.uint32("Testbench.FrameCounter", "frame_counter", base.DEC, nil, 0x0000ffff)
+local cycle_counter_high = ProtoField.uint32("Testbench.CycleCounterHigh", "cycle_counter_high", base.DEC, nil, 0xffff0000)
 cycle_counter = ProtoField.uint32("Testbench.CycleCounter", "cycle_counter", base.DEC)
+local cycle = ProtoField.uint64("Testbench.Cycle", "cycle", base.DEC)
 tx_timestamp = ProtoField.uint64("Testbench.TxTimestamp", "tx_timestamp", base.DEC)
 
 -- SecurityMetaData only valid for secured frames
@@ -19,18 +23,19 @@ sec_sequence_counter = ProtoField.uint32("Testbench.SecSequenceCounter", "sec_se
 sec_length = ProtoField.uint16("Testbench.SecLength", "sec_length", base.DEC)
 sec_checksum = ProtoField.bytes("Testbench.SecChecksum", "sec_checksum")
 
-testbench_proto.fields = { frame_id, frame_counter, cycle_counter, tx_timestamp,
-			   sec_info, sec_control, sec_sequence_counter, sec_length, sec_checksum }
+testbench_proto.fields = { frame_id, frame_counter, cycle_counter_high, cycle_counter, cycle,
+			   tx_timestamp, sec_info, sec_control, sec_sequence_counter, sec_length,
+			   sec_checksum }
 
 function testbench_proto.dissector(buffer, pinfo, tree)
    local length = buffer:len()
-   if length == 0 then return end
+   -- At least the FrameId is required
+   if length < 2 then return end
 
    pinfo.cols.protocol = testbench_proto.name
 
    local id = buffer(0, 2):uint()
-   local frame
-   local cycle
+   local meta_offset
 
    local sec = false
    local traffic_class = "Unknown"
@@ -60,32 +65,44 @@ function testbench_proto.dissector(buffer, pinfo, tree)
       sec = true
    end
 
+   -- MetaData follows the FrameId, or the security header for secured frames
+   local min_length
    if sec then
-      frame = buffer(10, 4):uint()
-      cycle = buffer(14, 4):uint()
+      meta_offset = 10
+      min_length = meta_offset + 16 + 16
    else
-      frame = buffer(2, 4):uint()
-      cycle = buffer(6, 4):uint()
+      meta_offset = 2
+      min_length = meta_offset + 16
    end
 
-   pinfo.cols.info = traffic_class .. " | Frame: " .. frame .. " Cycle: " .. cycle
-
    local subtree = tree:add(testbench_proto, buffer(), "Testbench MetaData")
+   subtree:add(frame_id, buffer(0, 2))
+
+   -- Other PROFINET frames, e.g., from real devices, may be shorter
+   if length < min_length then
+      pinfo.cols.info = traffic_class .. " | Too short for MetaData"
+      subtree:append_text(" (too short)")
+      return
+   end
+
+   local frame = buffer(meta_offset + 2, 2):uint()
+   local cycle_value = UInt64.new(buffer(meta_offset + 4, 4):uint(), buffer(meta_offset, 2):uint())
+
+   pinfo.cols.info = traffic_class .. " | Frame: " .. frame .. " Cycle: " .. tostring(cycle_value)
+
    if sec then
-      subtree:add(frame_id, buffer(0, 2))
       subtree:add(sec_info, buffer(2, 1))
       subtree:add(sec_control, buffer(3, 1))
       subtree:add(sec_sequence_counter, buffer(4, 4))
       subtree:add(sec_length, buffer(8, 2))
-      subtree:add(frame_counter, buffer(10, 4))
-      subtree:add(cycle_counter, buffer(14, 4))
-      subtree:add(tx_timestamp, buffer(18, 8))
+   end
+   subtree:add(frame_counter, buffer(meta_offset, 4))
+   subtree:add(cycle_counter_high, buffer(meta_offset, 4))
+   subtree:add(cycle_counter, buffer(meta_offset + 4, 4))
+   subtree:add(cycle, cycle_value):set_generated()
+   subtree:add(tx_timestamp, buffer(meta_offset + 8, 8))
+   if sec then
       subtree:add(sec_checksum, buffer(length - 16, 16))
-   else
-      subtree:add(frame_id, buffer(0, 2))
-      subtree:add(frame_counter, buffer(2, 4))
-      subtree:add(cycle_counter, buffer(6, 4))
-      subtree:add(tx_timestamp, buffer(10, 8))
    end
 end
 
