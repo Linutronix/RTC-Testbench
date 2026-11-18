@@ -444,7 +444,7 @@ static int create_socket(enum stat_frame_type frame_type, struct sock_filter *fi
 		goto out;
 
 	sk_txtime.clockid = CLOCK_TAI; /* For hardware offload CLOCK_TAI is mandatory */
-	sk_txtime.flags = 1 << 1;      /* Enable error reporting */
+	sk_txtime.flags = 0;           /* No error reporting */
 	ret = setsockopt(socket_fd, SOL_SOCKET, SO_TXTIME, &sk_txtime, sizeof(sk_txtime));
 	if (ret) {
 		perror("setsockopt() failed");
