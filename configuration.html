@@ -9,6 +9,7 @@
   <title>Configuration &mdash; Linux RealTime Communication Testbench v5.5 documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="_static/custom.css?v=402af3af" />
 
   
       <script src="_static/jquery.js?v=5d32c60e"></script>
@@ -244,7 +245,8 @@ scenarios.</p></td>
 </tr>
 <tr class="row-odd"><td><p>&lt;Class&gt;NumFramesPerCycle (Integer)</p></td>
 <td><p>Number of frames transmitted per cycle. For the burst traffic classes (Rta, Dcp, Lldp,
-UdpHigh, UdpLow) this is the number of frames transmitted per <code class="docutils literal notranslate"><span class="pre">&lt;Class&gt;BurstPeriodNS</span></code>.</p></td>
+UdpHigh, UdpLow) this is the number of frames transmitted per <code class="docutils literal notranslate"><span class="pre">&lt;Class&gt;BurstPeriodNS</span></code>.
+Maximum is 65536, except for GenericL2 with EtherCAT.</p></td>
 </tr>
 <tr class="row-even"><td><p>&lt;Class&gt;BurstPeriodNS (Integer)</p></td>
 <td><p>Period in which <code class="docutils literal notranslate"><span class="pre">&lt;Class&gt;NumFramesPerCycle</span></code> frames are generated. Only valid for the burst

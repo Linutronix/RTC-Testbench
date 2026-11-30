@@ -1,0 +1,7 @@
+/*
+ * The Read the Docs theme limits the content area to 800px. Let it use the
+ * full browser width instead, so large screens are not half empty.
+ */
+.wy-nav-content {
+	max-width: none;
+}

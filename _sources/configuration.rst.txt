@@ -131,6 +131,7 @@ Possible parameters include:
    * - <Class>NumFramesPerCycle (Integer)
      - Number of frames transmitted per cycle. For the burst traffic classes (Rta, Dcp, Lldp,
        UdpHigh, UdpLow) this is the number of frames transmitted per ``<Class>BurstPeriodNS``.
+       Maximum is 65536, except for GenericL2 with EtherCAT.
 
    * - <Class>BurstPeriodNS (Integer)
      - Period in which ``<Class>NumFramesPerCycle`` frames are generated. Only valid for the burst

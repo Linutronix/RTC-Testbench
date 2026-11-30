@@ -9,6 +9,7 @@
   <title>Wireshark &mdash; Linux RealTime Communication Testbench v5.5 documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="_static/custom.css?v=402af3af" />
 
   
       <script src="_static/jquery.js?v=5d32c60e"></script>
@@ -87,6 +88,7 @@
 <ul class="current">
 <li class="toctree-l1 current"><a class="current reference internal" href="#">Wireshark</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="#wireshark-dissector">Wireshark Dissector</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#metadata">MetaData</a></li>
 </ul>
 </li>
 </ul>
@@ -133,6 +135,46 @@ more useful data use the dissector provided in <code class="docutils literal not
 -&gt; About Wireshark -&gt; Folders. Afterwards restart Wireshark. It should look like this:</p>
 <a class="reference internal image-reference" href="_images/wireshark_dissector.png"><img alt="Wireshark dissector example" src="_images/wireshark_dissector.png" width="600" />
 </a>
+</section>
+<section id="metadata">
+<h2>MetaData<a class="headerlink" href="#metadata" title="Link to this heading"></a></h2>
+<p>All frames except EtherCAT carry the following MetaData in network byte order. In PROFINET frames
+it follows the FrameId, in secured PROFINET frames the security header. In all other frames it is
+at the start of the payload.</p>
+<table class="docutils align-default" id="id2">
+<caption><span class="caption-text">Testbench MetaData</span><a class="headerlink" href="#id2" title="Link to this table"></a></caption>
+<colgroup>
+<col style="width: 20.0%" />
+<col style="width: 15.0%" />
+<col style="width: 65.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Field</p></th>
+<th class="head"><p>Size</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>FrameCounter</p></td>
+<td><p>4 bytes</p></td>
+<td><p>Bits 0-15: Frame number within the cycle, or within the burst period for the burst
+traffic classes. Bits 16-31: Bits 32-47 of the cycle counter.</p></td>
+</tr>
+<tr class="row-odd"><td><p>CycleCounter</p></td>
+<td><p>4 bytes</p></td>
+<td><p>Bits 0-31 of the cycle counter.</p></td>
+</tr>
+<tr class="row-even"><td><p>TxTimestamp</p></td>
+<td><p>8 bytes</p></td>
+<td><p>Transmit timestamp in nanoseconds.</p></td>
+</tr>
+</tbody>
+</table>
+<p>The cycle counter is 48 bits wide. For the first 2^32 cycles, the upper bits are zero, and
+FrameCounter is simply the frame number within the cycle. The dissector shows the full cycle
+counter as <code class="docutils literal notranslate"><span class="pre">Testbench.Cycle</span></code>. It only handles PROFINET frames (EtherType <code class="docutils literal notranslate"><span class="pre">0x8892</span></code>).</p>
+<p>For the burst traffic classes (Rta, Dcp, Lldp, UdpHigh and UdpLow), the cycle counter counts burst
+periods (<code class="docutils literal notranslate"><span class="pre">&lt;Class&gt;BurstPeriodNS</span></code>) instead of application cycles.</p>
 </section>
 </section>
 
