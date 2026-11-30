@@ -10,9 +10,9 @@ SPDX-FileCopyrightText = "2020-2024 Linutronix GmbH"
 SPDX-License-Identifier = "BSD-2-Clause"
 
 [[annotations]]
-path = ["Documentation/images/**.png", "Documentation/make.bat", "ISSUE_TEMPLATE.md", "README.md", "AGENTS.md"]
+path = ["Documentation/images/**.png", "Documentation/make.bat", "ISSUE_TEMPLATE.md", "README.md", "AGENTS.md", "Documentation/_static/custom.css"]
 precedence = "aggregate"
-SPDX-FileCopyrightText = "2020-2024 Linutronix GmbH"
+SPDX-FileCopyrightText = "2020-2026 Linutronix GmbH"
 SPDX-License-Identifier = "BSD-2-Clause"
 
 [[annotations]]
