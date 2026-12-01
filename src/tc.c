@@ -857,6 +857,13 @@ int tc_threads_create(struct thread_context *ctx)
 
 	ctx->meta_data_offset = get_meta_data_offset(ctx->frame_type, conf->security_mode);
 
+	/* Create workload threads for execution after network Rx. */
+	ret = workload_context_init(ctx);
+	if (ret) {
+		fprintf(stderr, "Failed to create %s Workload context!\n", ctx->traffic_class);
+		goto err_workload;
+	}
+
 	ret = create_rt_thread(&ctx->tx_task_id, conf->tx_thread_priority, conf->tx_thread_cpu,
 			       ctx->desc->ops.tx_thread, ctx, "%sTxThread", ctx->traffic_class);
 	if (ret) {
@@ -881,18 +888,8 @@ int tc_threads_create(struct thread_context *ctx)
 		goto err_thread_rx;
 	}
 
-	/* Create workload thread for execution after network RX */
-	ret = workload_context_init(ctx);
-	if (ret) {
-		fprintf(stderr, "Failed to create %s Workload context!\n", ctx->traffic_class);
-		goto err_thread_wl;
-	}
-
 	return 0;
 
-err_thread_wl:
-	ctx->stop = 1;
-	pthread_join(ctx->rx_task_id, NULL);
 err_thread_rx:
 	ctx->stop = 1;
 	if (ctx->tx_gen_task_id)
@@ -901,6 +898,10 @@ err_thread_txgen:
 	ctx->stop = 1;
 	pthread_join(ctx->tx_task_id, NULL);
 err_thread_tx:
+	ctx->stop = 1;
+	workload_thread_wait_for_finish(ctx);
+	workload_thread_free(ctx);
+err_workload:
 	security_exit(ctx->rx_security_context);
 err_rx_sec:
 	security_exit(ctx->tx_security_context);
