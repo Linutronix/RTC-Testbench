@@ -26,6 +26,7 @@ function(add_workload_library workload_name workload_dir)
         target_compile_options(${workload_name} PRIVATE
             -Wall
             -Wextra
+            -Wmissing-prototypes
             -fPIC
             -std=gnu99
         )

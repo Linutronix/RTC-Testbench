@@ -9,7 +9,7 @@ add_executable(ring_buffer_test
   ring_buffer_test.c
   ${CMAKE_SOURCE_DIR}/src/ring_buffer.c)
 
-target_compile_options(ring_buffer_test PRIVATE -Wall -Wextra -Wno-sign-compare -Wshadow -std=gnu99 -Wvla)
+target_compile_options(ring_buffer_test PRIVATE -Wall -Wextra -Wno-sign-compare -Wshadow -std=gnu99 -Wvla -Wmissing-prototypes)
 target_compile_definitions(ring_buffer_test PRIVATE -D_GNU_SOURCE)
 
 target_include_directories(ring_buffer_test PRIVATE
@@ -28,7 +28,7 @@ add_executable(config_test
   config_test.c
   ${CMAKE_SOURCE_DIR}/src/config.c)
 
-target_compile_options(config_test PRIVATE -Wall -Wextra -Wno-sign-compare -Wshadow -std=gnu99 -Wvla)
+target_compile_options(config_test PRIVATE -Wall -Wextra -Wno-sign-compare -Wshadow -std=gnu99 -Wvla -Wmissing-prototypes)
 target_compile_definitions(config_test PRIVATE -D_GNU_SOURCE)
 
 target_include_directories(config_test PRIVATE
@@ -50,7 +50,7 @@ add_test(NAME config_test COMMAND config_test)
 add_executable(sequence_counter_test
   sequence_counter_test.c)
 
-target_compile_options(sequence_counter_test PRIVATE -Wall -Wextra -Wno-sign-compare -Wshadow -std=gnu99 -Wvla)
+target_compile_options(sequence_counter_test PRIVATE -Wall -Wextra -Wno-sign-compare -Wshadow -std=gnu99 -Wvla -Wmissing-prototypes)
 target_compile_definitions(sequence_counter_test PRIVATE -D_GNU_SOURCE)
 
 target_include_directories(sequence_counter_test PRIVATE
