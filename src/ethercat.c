@@ -9,6 +9,7 @@
 
 #include <arpa/inet.h>
 
+#include "ethercat.h"
 #include "log.h"
 #include "net_def.h"
 #include "ring_buffer.h"

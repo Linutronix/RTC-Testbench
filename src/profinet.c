@@ -11,6 +11,7 @@
 #include "log.h"
 #include "net_def.h"
 #include "packet.h"
+#include "profinet.h"
 #include "ring_buffer.h"
 #include "tc.h"
 #include "thread.h"
