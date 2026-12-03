@@ -6,6 +6,9 @@
 #ifndef PROFINET_H
 #define PROFINET_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include "security.h"
 
 /*

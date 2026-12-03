@@ -7,6 +7,8 @@
 #ifndef ETHERCAT_H
 #define ETHERCAT_H
 
+#include <stddef.h>
+
 struct thread_context;
 
 /*
