@@ -138,7 +138,6 @@ struct round_trip_context {
 
 int stat_init(enum log_stat_options log_selection);
 void stat_free(void);
-const char *stat_frame_type_to_string(enum stat_frame_type frame_type);
 void stat_frame_sent(enum stat_frame_type frame_type, uint64_t cycle_number);
 void stat_frames_sent_batch(enum stat_frame_type frame_type, uint64_t cycle_number,
 			    uint64_t frame_count);
