@@ -13,6 +13,7 @@
 #include <cmocka.h>
 
 #include "ring_buffer.h"
+#include "thread.h"
 
 /*
  * ring_buffer requires init_mutex().

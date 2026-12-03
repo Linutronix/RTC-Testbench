@@ -15,7 +15,10 @@ target_compile_definitions(ring_buffer_test PRIVATE -D_GNU_SOURCE)
 target_include_directories(ring_buffer_test PRIVATE
   ${CMAKE_SOURCE_DIR}/src
   ${PROJECT_BINARY_DIR}
-  ${CMOCKA_INCLUDE_DIRS})
+  ${CMOCKA_INCLUDE_DIRS}
+  ${LIBBPF_INCLUDE_DIRS}
+  ${LIBXDP_INCLUDE_DIRS}
+  ${LIBCRYPTO_INCLUDE_DIRS})
 
 target_link_libraries(ring_buffer_test ${CMOCKA_LIBRARIES} Threads::Threads)
 
