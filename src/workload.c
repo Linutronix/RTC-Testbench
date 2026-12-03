@@ -75,7 +75,7 @@ static void free_argv(int argc, char **argv)
 	free(argv);
 }
 
-void *workload_thread_routine(void *data)
+static void *workload_thread_routine(void *data)
 {
 	struct workload_thread_context *ctx;
 	struct thread_context *thread_context;

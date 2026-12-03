@@ -49,7 +49,7 @@ static void log_json_add_traffic_class(struct log_json_thread_context *ctx,
 			    strerror(errno));
 }
 
-void *log_json_publisher(void *data)
+static void *log_json_publisher(void *data)
 {
 	struct log_json_thread_context *ctx = data;
 	uint64_t period = app_config.stats_collection_interval_ns;
