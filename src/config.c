@@ -46,7 +46,7 @@ static const struct config_app_option global_options[] = {
 	APP_OPTION("LogThreadPriority", log_thread_priority, CONFIG_TYPE_INT),
 	APP_OPTION("LogThreadCpu", log_thread_cpu, CONFIG_TYPE_INT),
 	APP_STRING_OPTION("LogFile", log_file),
-	APP_STRING_OPTION("LogLevel", log_level),
+	APP_OPTION("LogLevel", log_level, CONFIG_TYPE_LOG_LEVEL),
 
 	APP_OPTION("DebugStopTraceOnOutlier", debug_stop_trace_on_outlier, CONFIG_TYPE_BOOL),
 	APP_OPTION("DebugStopTraceOnError", debug_stop_trace_on_error, CONFIG_TYPE_BOOL),
@@ -365,6 +365,38 @@ static int config_parse_clockid(const char *value, clockid_t *clock)
 	return -EINVAL;
 }
 
+static const struct {
+	const char *name;
+	enum log_level level;
+} log_levels[] = {
+	{"Debug", LOG_LEVEL_DEBUG},
+	{"Info", LOG_LEVEL_INFO},
+	{"Warning", LOG_LEVEL_WARNING},
+	{"Error", LOG_LEVEL_ERROR},
+};
+
+static int config_parse_log_level(const char *value, enum log_level *level)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(log_levels); i++) {
+		if (!strcasecmp(value, log_levels[i].name)) {
+			*level = log_levels[i].level;
+			return 0;
+		}
+	}
+
+	return -EINVAL;
+}
+
+static const char *config_log_level_to_string(enum log_level level)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(log_levels); i++) {
+		if (log_levels[i].level == level)
+			return log_levels[i].name;
+	}
+
+	return "Unknown";
+}
+
 static int config_store_value(const struct config_app_option *opt, void *base, const char *key,
 			      const char *value)
 {
@@ -559,6 +591,16 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 			*sk_type = SOCKET_TYPE_DPDK;
 		else {
 			fprintf(stderr, "Invalid socket type specified!\n");
+			return -EINVAL;
+		}
+		break;
+	}
+	case CONFIG_TYPE_LOG_LEVEL: {
+		enum log_level *level = (enum log_level *)(base + opt->offset);
+
+		if (config_parse_log_level(value, level)) {
+			fprintf(stderr, "Invalid %s '%s'! Use Debug, Info, Warning or Error.\n",
+				key, value);
 			return -EINVAL;
 		}
 		break;
@@ -839,6 +881,12 @@ static void config_print_value(const struct config_app_option *opt, const void *
 		printf("%s\n", socket_type_to_string(sk_type));
 		break;
 	}
+	case CONFIG_TYPE_LOG_LEVEL: {
+		enum log_level level = *(enum log_level *)(base + opt->offset);
+
+		printf("%s\n", config_log_level_to_string(level));
+		break;
+	}
 	default:
 		fprintf(stderr, "BUG: Unknown option detected!\n");
 	}
@@ -908,7 +956,6 @@ int config_set_defaults(bool mirror_enabled)
 	static const char *default_json_host = "localhost";
 	static const char *default_udp_low_port = "6666";
 	static const char *default_json_port = "58415";
-	static const char *default_log_level = "Info";
 	struct traffic_class_config *conf;
 	struct timespec current;
 	int ret = -ENOMEM;
@@ -1183,9 +1230,7 @@ int config_set_defaults(bool mirror_enabled)
 	app_config.log_file = strdup("reference.log");
 	if (!app_config.log_file)
 		goto out;
-	app_config.log_level = strdup(default_log_level);
-	if (!app_config.log_level)
-		goto out;
+	app_config.log_level = LOG_LEVEL_INFO;
 
 	/* Debug */
 	memcpy((void *)app_config.debug_monitor_destination, default_debug_montitor_destination,

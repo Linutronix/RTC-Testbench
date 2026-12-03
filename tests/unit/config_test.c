@@ -152,10 +152,32 @@ static void test_type_time(void __unused **state)
 
 static void test_type_string(void __unused **state)
 {
+	assert_int_equal(load_config("LogFile: test.log\n"), 0);
+	assert_non_null(app_config.log_file);
+	assert_string_equal(app_config.log_file, "test.log");
+	assert_int_equal(app_config.log_file_length, strlen("test.log"));
+}
+
+static void test_type_log_level(void __unused **state)
+{
 	assert_int_equal(load_config("LogLevel: Debug\n"), 0);
-	assert_non_null(app_config.log_level);
-	assert_string_equal(app_config.log_level, "Debug");
-	assert_int_equal(app_config.log_level_length, strlen("Debug"));
+	assert_int_equal(app_config.log_level, LOG_LEVEL_DEBUG);
+
+	assert_int_equal(load_config("LogLevel: Info\n"), 0);
+	assert_int_equal(app_config.log_level, LOG_LEVEL_INFO);
+
+	assert_int_equal(load_config("LogLevel: Warning\n"), 0);
+	assert_int_equal(app_config.log_level, LOG_LEVEL_WARNING);
+
+	assert_int_equal(load_config("LogLevel: Error\n"), 0);
+	assert_int_equal(app_config.log_level, LOG_LEVEL_ERROR);
+
+	/* Case insensitive */
+	assert_int_equal(load_config("LogLevel: info\n"), 0);
+	assert_int_equal(app_config.log_level, LOG_LEVEL_INFO);
+
+	assert_int_equal(load_config("LogLevel: WARNING\n"), 0);
+	assert_int_equal(app_config.log_level, LOG_LEVEL_WARNING);
 }
 
 static void test_type_payload(void __unused **state)
@@ -372,6 +394,18 @@ static void test_invalid_protocol_type(void __unused **state)
 	assert_int_equal(load_config("GenericL2ProtocolType: bogus\n"), -EINVAL);
 }
 
+static void test_invalid_log_level(void __unused **state)
+{
+	assert_int_equal(load_config("LogLevel: Warning\n"), 0);
+
+	/* Unknown levels must not silently select the most verbose one. */
+	assert_int_equal(load_config("LogLevel: Verbose\n"), -EINVAL);
+	assert_int_equal(load_config("LogLevel: \"\"\n"), -EINVAL);
+
+	/* The previous level is kept. */
+	assert_int_equal(app_config.log_level, LOG_LEVEL_WARNING);
+}
+
 static void test_invalid_socket_type(void __unused **state)
 {
 	/* Setup defaults to even reach the socket checks in config_sanity_check() */
@@ -467,15 +501,16 @@ static void test_string_default_is_replaced(void __unused **state)
 	 * indirectly by running under ASAN).
 	 */
 	assert_int_equal(config_set_defaults(false), 0);
-	assert_non_null(app_config.log_level);
+	assert_non_null(app_config.log_file);
 
-	assert_int_equal(load_config("LogLevel: Debug\n"), 0);
-	assert_string_equal(app_config.log_level, "Debug");
+	assert_int_equal(load_config("LogFile: test.log\n"), 0);
+	assert_string_equal(app_config.log_file, "test.log");
 }
 
 static void test_defaults_pass_sanity_check(void __unused **state)
 {
 	assert_int_equal(config_set_defaults(false), 0);
+	assert_int_equal(app_config.log_level, LOG_LEVEL_INFO);
 	assert_true(config_sanity_check(false));
 }
 
@@ -524,6 +559,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_type_size, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_type_time, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_type_string, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_type_log_level, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_type_payload, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_type_interface, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_type_interface_truncation, setup, teardown),
@@ -549,6 +585,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_invalid_cpu_list, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_invalid_clockid, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_invalid_protocol_type, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_invalid_log_level, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_invalid_socket_type, setup, teardown),
 
 		/* Structural / file level errors */

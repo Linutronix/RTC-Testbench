@@ -20,6 +20,7 @@
 
 #include "app_config.h"
 
+#include "log_level.h"
 #include "security.h"
 #include "stat.h"
 
@@ -40,6 +41,7 @@ enum config_value_type {
 	CONFIG_TYPE_CLOCKID,
 	CONFIG_TYPE_PROTOCOL_TYPE,
 	CONFIG_TYPE_SOCKET_TYPE,
+	CONFIG_TYPE_LOG_LEVEL,
 };
 
 #ifndef BIT
@@ -227,8 +229,7 @@ struct application_config {
 	int log_thread_cpu;
 	char *log_file;
 	size_t log_file_length;
-	char *log_level;
-	size_t log_level_length;
+	enum log_level log_level;
 	/* Debug */
 	bool debug_stop_trace_on_outlier;
 	bool debug_stop_trace_on_error;

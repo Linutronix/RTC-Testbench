@@ -29,17 +29,7 @@ int log_init(void)
 	if (!global_log_ring_buffer)
 		return -ENOMEM;
 
-	/* Default */
-	current_log_level = LOG_LEVEL_DEBUG;
-
-	if (!strcmp(app_config.log_level, "Debug"))
-		current_log_level = LOG_LEVEL_DEBUG;
-	if (!strcmp(app_config.log_level, "Info"))
-		current_log_level = LOG_LEVEL_INFO;
-	if (!strcmp(app_config.log_level, "Warning"))
-		current_log_level = LOG_LEVEL_WARNING;
-	if (!strcmp(app_config.log_level, "Error"))
-		current_log_level = LOG_LEVEL_ERROR;
+	current_log_level = app_config.log_level;
 
 	if (app_config.debug_stop_trace_on_error) {
 		file_tracing_on = fopen("/sys/kernel/tracing/tracing_on", "w");

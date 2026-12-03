@@ -11,17 +11,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "log_level.h"
 #include "ring_buffer.h"
 
 /* 1 MiB per traffic class */
 #define LOG_BUFFER_SIZE (8 * 1024 * 1024)
-
-enum log_level {
-	LOG_LEVEL_ERROR = 1,
-	LOG_LEVEL_WARNING,
-	LOG_LEVEL_INFO,
-	LOG_LEVEL_DEBUG
-};
 
 struct log_thread_context {
 	pthread_t log_task_id;
