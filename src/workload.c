@@ -97,13 +97,17 @@ static void *workload_thread_routine(void *data)
 
 		/* Wait for workload to be run. Signaled by Rx threads. */
 		pthread_mutex_lock(&thread->workload_mutex);
-		ret = pthread_cond_timedwait(&thread->workload_cond, &thread->workload_mutex,
-					     &timeout);
-		pthread_mutex_unlock(&thread->workload_mutex);
-
-		/* In case of timeout, check !stop again. */
-		if (ret == ETIMEDOUT)
+		while (!thread->workload_running && !thread_context->stop) {
+			ret = pthread_cond_timedwait(&thread->workload_cond,
+						     &thread->workload_mutex, &timeout);
+			if (ret == ETIMEDOUT)
+				break;
+		}
+		if (thread_context->stop || !thread->workload_running) {
+			pthread_mutex_unlock(&thread->workload_mutex);
 			continue;
+		}
+		pthread_mutex_unlock(&thread->workload_mutex);
 
 		app_clock_get(&start_ts);
 		ret = wl_cfg->workload_function(&thread->instance, wl_cfg->workload_argc,
@@ -312,6 +316,29 @@ void workload_thread_wait_for_finish(struct thread_context *thread_context)
 
 	for (int i = 0; i < conf->workload_thread_cpus_num; i++)
 		pthread_join(wl_cfg->threads[i].workload_task_id, NULL);
+}
+
+void workload_stop(struct thread_context *thread_context)
+{
+	const struct traffic_class_config *conf;
+	struct workload_config *wl_cfg;
+
+	if (!thread_context)
+		return;
+
+	conf = thread_context->conf;
+	if (!conf || !conf->rx_workload_enabled || !thread_context->workload)
+		return;
+
+	wl_cfg = thread_context->workload;
+	for (int i = 0; i < conf->workload_thread_cpus_num; i++) {
+		struct workload_thread *thread = &wl_cfg->threads[i];
+
+		pthread_mutex_lock(&thread->workload_mutex);
+		pthread_cond_broadcast(&thread->workload_cond);
+		pthread_cond_broadcast(&thread->workload_done_cond);
+		pthread_mutex_unlock(&thread->workload_mutex);
+	}
 }
 
 void workload_check_finished(struct thread_context *thread_context)

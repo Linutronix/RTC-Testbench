@@ -213,6 +213,41 @@ void stat_update(void)
 	}
 }
 
+void stat_flush(void)
+{
+	pthread_mutex_lock(&global_statistics_mutex);
+	memcpy(&global_statistics_for_log, &global_statistics, sizeof(global_statistics));
+#if defined(WITH_MQTT)
+	for (int i = 0; i < NUM_FRAME_TYPES; i++) {
+		if (statistics_per_period[i].frames_sent ||
+		    statistics_per_period[i].frames_received) {
+			memcpy(&statistics_per_period_for_log, &statistics_per_period,
+			       sizeof(statistics_per_period));
+			for (int j = 0; j < NUM_FRAME_TYPES; j++)
+				stat_reset(&statistics_per_period[j]);
+			break;
+		}
+	}
+#endif
+	pthread_mutex_unlock(&global_statistics_mutex);
+}
+
+uint64_t stat_get_frames_sent(enum stat_frame_type frame_type)
+{
+	if (frame_type >= NUM_FRAME_TYPES)
+		return 0;
+
+	return __atomic_load_n(&global_statistics[frame_type].frames_sent, __ATOMIC_ACQUIRE);
+}
+
+uint64_t stat_get_frames_received(enum stat_frame_type frame_type)
+{
+	if (frame_type >= NUM_FRAME_TYPES)
+		return 0;
+
+	return __atomic_load_n(&global_statistics[frame_type].frames_received, __ATOMIC_ACQUIRE);
+}
+
 void stat_get_global_stats(struct statistics *stats, size_t len)
 {
 	if (len < sizeof(global_statistics_for_log))
@@ -230,6 +265,8 @@ void stat_get_stats_per_period(struct statistics *stats, size_t len)
 
 	pthread_mutex_lock(&global_statistics_mutex);
 	memcpy(stats, &statistics_per_period_for_log, sizeof(statistics_per_period_for_log));
+	for (int i = 0; i < NUM_FRAME_TYPES; i++)
+		stat_reset(&statistics_per_period_for_log[i]);
 	pthread_mutex_unlock(&global_statistics_mutex);
 }
 
@@ -303,7 +340,7 @@ static bool stat_frame_received_common(struct statistics *stat, enum stat_frame_
 		stat->rx_sw2app_avg = stat->rx_sw2app_sum / (double)stat->rx_count;
 	}
 
-	stat->frames_received++;
+	__atomic_store_n(&stat->frames_received, stat->frames_received + 1, __ATOMIC_RELEASE);
 	stat->out_of_order_errors += out_of_order;
 	stat->payload_errors += payload_mismatch;
 	stat->frame_id_errors += frame_id_mismatch;
@@ -506,7 +543,7 @@ void stat_frames_sent_batch(enum stat_frame_type frame_type, uint64_t cycle_numb
 	for (uint64_t i = 0; i < frame_count; i++) {
 		stat_frame_sent_per_period(frame_type);
 	}
-	stat->frames_sent += frame_count;
+	__atomic_store_n(&stat->frames_sent, stat->frames_sent + frame_count, __ATOMIC_RELEASE);
 }
 
 #ifdef TX_TIMESTAMP

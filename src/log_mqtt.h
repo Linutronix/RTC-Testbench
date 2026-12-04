@@ -8,11 +8,15 @@
 #ifndef _LOG_MQTT_H_
 #define _LOG_MQTT_H_
 
+#include <pthread.h>
+
 struct mosquitto;
 
 struct log_mqtt_thread_context {
 	pthread_t mqtt_log_task_id;
 	struct mosquitto *mosq;
+	pthread_mutex_t mutex;
+	pthread_cond_t cond;
 	volatile int stop;
 };
 

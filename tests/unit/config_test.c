@@ -123,6 +123,12 @@ static void test_type_ulong(void __unused **state)
 {
 	assert_int_equal(load_config("TsnHighRxWorkloadSkipCount: 123456\n"), 0);
 	assert_int_equal(app_config.classes[TSN_HIGH_FRAME_TYPE].rx_workload_skip_count, 123456);
+
+	assert_int_equal(load_config("ApplicationSamples: 5000\n"), 0);
+	assert_int_equal(app_config.application_samples, 5000);
+
+	assert_int_equal(load_config("ApplicationSamples: 0\n"), 0);
+	assert_int_equal(app_config.application_samples, 0);
 }
 
 static void test_type_size(void __unused **state)
@@ -323,6 +329,8 @@ static void test_invalid_int(void __unused **state)
 static void test_invalid_ulong(void __unused **state)
 {
 	assert_int_equal(load_config("TsnHighRxWorkloadSkipCount: foo\n"), -EINVAL);
+	assert_int_equal(load_config("ApplicationSamples: foo\n"), -EINVAL);
+	assert_int_equal(load_config("ApplicationSamples: -1\n"), -EINVAL);
 }
 
 static void test_invalid_time(void __unused **state)
@@ -441,6 +449,7 @@ static void test_nested_yaml_multiple_classes(void __unused **state)
 	static const char *yaml = "Application:\n"
 				  "  ApplicationClockId: CLOCK_TAI\n"
 				  "  ApplicationBaseCycleTimeNS: 1ms\n"
+				  "  ApplicationSamples: 1000\n"
 				  "TSNHigh:\n"
 				  "  TsnHighEnabled: true\n"
 				  "  TsnHighVid: 200\n"
@@ -452,6 +461,7 @@ static void test_nested_yaml_multiple_classes(void __unused **state)
 	assert_int_equal(load_config(yaml), 0);
 	assert_int_equal(app_config.application_clock_id, CLOCK_TAI);
 	assert_int_equal(app_config.application_base_cycle_time_ns, 1000000ULL);
+	assert_int_equal(app_config.application_samples, 1000ULL);
 	assert_true(app_config.classes[TSN_HIGH_FRAME_TYPE].enabled);
 	assert_int_equal(app_config.classes[TSN_HIGH_FRAME_TYPE].vid, 200);
 	assert_int_equal(app_config.classes[TSN_HIGH_FRAME_TYPE].num_frames_per_cycle, 32);
@@ -476,6 +486,7 @@ static void test_string_default_is_replaced(void __unused **state)
 static void test_defaults_pass_sanity_check(void __unused **state)
 {
 	assert_int_equal(config_set_defaults(false), 0);
+	assert_int_equal(app_config.application_samples, 0ULL);
 	assert_true(config_sanity_check(false));
 }
 

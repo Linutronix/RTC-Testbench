@@ -41,6 +41,7 @@ static const struct config_app_option global_options[] = {
 	APP_OPTION("ApplicationRxBaseOffsetNS", application_rx_base_offset_ns, CONFIG_TYPE_TIME),
 	APP_OPTION("ApplicationRxWindowNS", application_rx_window_ns, CONFIG_TYPE_TIME),
 	APP_OPTION("ApplicationRxTriggeredTx", application_rx_triggered_tx, CONFIG_TYPE_BOOL),
+	APP_OPTION("ApplicationSamples", application_samples, CONFIG_TYPE_ULONG),
 	APP_STRING_OPTION("ApplicationXdpProgram", application_xdp_program),
 
 	APP_OPTION("LogThreadPriority", log_thread_priority, CONFIG_TYPE_INT),
@@ -236,7 +237,13 @@ static int config_parse_int(const char *value, long *ret)
 
 static int config_parse_ulong(const char *value, unsigned long long *ret)
 {
+	const char *p = value;
 	char *endptr;
+
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (*p == '-')
+		return -ERANGE;
 
 	errno = 0;
 	*ret = strtoull(value, &endptr, 10);
@@ -923,6 +930,7 @@ int config_set_defaults(bool mirror_enabled)
 	app_config.application_rx_base_offset_ns = 300000;
 	app_config.application_rx_window_ns = 0;
 	app_config.application_rx_triggered_tx = false;
+	app_config.application_samples = 0;
 	app_config.application_xdp_program = strdup(default_xdp_program);
 	if (!app_config.application_xdp_program)
 		goto out;

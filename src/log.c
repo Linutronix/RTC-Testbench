@@ -319,68 +319,87 @@ static int log_add_traffic_class(const char *name, enum stat_frame_type frame_ty
 	return 0;
 }
 
+static void log_write_stats_and_flush(struct log_thread_context *log_context)
+{
+	size_t log_data_len, stat_message_length;
+	char stat_message[4096] = {}, *p;
+	bool success = true;
+	int i, ret;
+
+	/* Get latest statistics data */
+	stat_get_global_stats(global_statistics, sizeof(global_statistics));
+
+	/* Log statistics once per logging period. */
+	p = stat_message;
+	stat_message_length = sizeof(stat_message);
+
+	for (i = 0; i < NUM_FRAME_TYPES; i++) {
+		if (config_is_tc_active(i)) {
+			const char *name = stat_frame_type_to_string(i);
+
+			ret = log_add_traffic_class(name, i, &p, &stat_message_length);
+			if (ret)
+				success = false;
+		}
+	}
+
+	if (success)
+		log_message(LOG_LEVEL_INFO, "%s\n", stat_message);
+
+	/* Fetch data */
+	ring_buffer_fetch(log_context->log_ring_buffer, log_context->log_data, LOG_BUFFER_SIZE,
+			  &log_data_len);
+
+	/* Write down to disk */
+	if (log_data_len > 0) {
+		fwrite(log_context->log_data, sizeof(char), log_data_len, log_context->file_handle);
+		fflush(log_context->file_handle);
+	}
+}
+
 static void *log_thread_routine(void *data)
 {
 	struct log_thread_context *log_context = data;
 	uint64_t period = app_config.stats_collection_interval_ns;
-	struct timespec time;
+	struct timespec wakeup_time;
 	int ret;
 
 	/*
 	 * Write the content of the LogBuffer periodically to disk.  This thread can run with low
 	 * priority to not influence to Application Tasks that much.
 	 */
-	ret = clock_gettime(app_config.application_clock_id, &time);
+	ret = clock_gettime(CLOCK_MONOTONIC, &wakeup_time);
 	if (ret) {
 		fprintf(stderr, "LOG: clock_gettime() failed: %s!\n", strerror(errno));
 		return NULL;
 	}
 
 	while (!log_context->stop) {
-		size_t log_data_len, stat_message_length;
-		char stat_message[4096] = {}, *p;
-		bool success = true;
-		int i;
-
 		/* Wait until next period */
-		increment_period(&time, period);
-		ret = clock_nanosleep(app_config.application_clock_id, TIMER_ABSTIME, &time, NULL);
-		if (ret) {
-			pthread_error(ret, "LOG: clock_nanosleep() failed");
-			return NULL;
-		}
+		increment_period(&wakeup_time, period);
 
-		/* Get latest statistics data */
-		stat_get_global_stats(global_statistics, sizeof(global_statistics));
-
-		/* Log statistics once per logging period. */
-		p = stat_message;
-		stat_message_length = sizeof(stat_message);
-
-		for (i = 0; i < NUM_FRAME_TYPES; i++) {
-			if (config_is_tc_active(i)) {
-				const char *name = stat_frame_type_to_string(i);
-
-				ret = log_add_traffic_class(name, i, &p, &stat_message_length);
-				if (ret)
-					success = false;
+		pthread_mutex_lock(&log_context->mutex);
+		while (!log_context->stop) {
+			ret = pthread_cond_timedwait(&log_context->cond, &log_context->mutex,
+						     &wakeup_time);
+			if (ret == ETIMEDOUT)
+				break;
+			if (ret) {
+				pthread_mutex_unlock(&log_context->mutex);
+				pthread_error(ret, "LOG: pthread_cond_timedwait() failed");
+				return NULL;
 			}
 		}
+		pthread_mutex_unlock(&log_context->mutex);
 
-		if (success)
-			log_message(LOG_LEVEL_INFO, "%s\n", stat_message);
+		if (log_context->stop)
+			break;
 
-		/* Fetch data */
-		ring_buffer_fetch(log_context->log_ring_buffer, log_context->log_data,
-				  LOG_BUFFER_SIZE, &log_data_len);
-
-		/* Write down to disk */
-		if (log_data_len > 0) {
-			fwrite(log_context->log_data, sizeof(char), log_data_len,
-			       log_context->file_handle);
-			fflush(log_context->file_handle);
-		}
+		log_write_stats_and_flush(log_context);
 	}
+
+	/* Final stats summary and ring-buffer flush after stat_flush(). */
+	log_write_stats_and_flush(log_context);
 
 	return NULL;
 }
@@ -403,6 +422,9 @@ struct log_thread_context *log_thread_create(void)
 	log_context->file_handle = fopen(app_config.log_file, "w+");
 	if (!log_context->file_handle)
 		goto err_fopen;
+
+	init_mutex(&log_context->mutex);
+	init_condition_variable(&log_context->cond);
 
 	ret = create_rt_thread(&log_context->log_task_id, app_config.log_thread_priority,
 			       app_config.log_thread_cpu, log_thread_routine, log_context,
@@ -427,7 +449,11 @@ void log_thread_stop(struct log_thread_context *thread_context)
 	if (!thread_context)
 		return;
 
+	pthread_mutex_lock(&thread_context->mutex);
 	thread_context->stop = 1;
+	pthread_cond_signal(&thread_context->cond);
+	pthread_mutex_unlock(&thread_context->mutex);
+
 	pthread_join(thread_context->log_task_id, NULL);
 }
 

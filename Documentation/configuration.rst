@@ -77,6 +77,17 @@ Possible parameters include:
        When enabled, ``ApplicationTxBaseOffsetNS`` does not schedule Tx threads. Not supported
        in combination with UDP traffic classes.
 
+   * - ApplicationSamples (Integer)
+     - Optional number of effective sample cycles to run before exiting gracefully. Default is
+       ``0``, which runs indefinitely until stopped by ``SIGINT``/``SIGTERM``. Pre-traffic idle
+       warmup cycles are excluded: ``reference`` counts cycles in which frames are transmitted,
+       then stops Tx and runs a brief bounded Rx drain (up to 3 cycles, exiting early once all
+       transmitted frames are received) so round-trip statistics and histograms include the final
+       replies; ``mirror`` counts cycles in which frames are received and mirrored back (excluding
+       idle cycles while waiting for ``reference``, including ``RxWorkloadPrewarm`` cycles with
+       zero received frames), then drains pending Tx completions before exiting. In multi-class
+       PROFINET setups, a sample cycle is counted once at completion of the active cycle chain.
+
    * - ApplicationXdpProgram (String)
      - Application specific XDP program (eBPF object file), e.g., ``xdp_kern_profinet_vid100.o``.
        The file is first looked up relative to the current working directory and then in the
