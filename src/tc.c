@@ -27,12 +27,15 @@
 #include "profinet.h"
 #include "security.h"
 #include "stat.h"
+#include "tb.h"
 #include "tc.h"
 #include "thread.h"
 #include "tx_time.h"
 #include "utils.h"
 #include "workload.h"
 #include "xdp.h"
+
+#define TC_MAX_TX_DRAIN_CYCLES 2
 
 int tc_sleep_until(const struct thread_context *ctx, struct timespec *wakeup, uint64_t cycle_time)
 {
@@ -42,9 +45,9 @@ int tc_sleep_until(const struct thread_context *ctx, struct timespec *wakeup, ui
 
 	do {
 		ret = clock_nanosleep(app_config.application_clock_id, TIMER_ABSTIME, wakeup, NULL);
-	} while (ret == EINTR);
+	} while (ret == EINTR && !ctx->stop);
 
-	if (ret)
+	if (ret && !(ret == EINTR && ctx->stop))
 		/* Called from RT context -> log_message(). */
 		log_message(LOG_LEVEL_ERROR, "%s: clock_nanosleep() failed: %s\n",
 			    ctx->traffic_class, strerror(ret));
@@ -61,7 +64,13 @@ int tc_wait_for_tx(struct thread_context *ctx)
 	timeout.tv_sec++;
 
 	pthread_mutex_lock(&ctx->data_mutex);
+	if (ctx->stop || ctx->tx_stop) {
+		pthread_mutex_unlock(&ctx->data_mutex);
+		return ETIMEDOUT;
+	}
 	ret = pthread_cond_timedwait(&ctx->data_cond_var, &ctx->data_mutex, &timeout);
+	if (ctx->stop || ctx->tx_stop)
+		ret = ETIMEDOUT;
 	pthread_mutex_unlock(&ctx->data_mutex);
 
 	return ret;
@@ -76,9 +85,19 @@ int tc_wait_for_tx_burst(struct thread_context *ctx, size_t *num_frames)
 	timeout.tv_sec++;
 
 	pthread_mutex_lock(&ctx->data_mutex);
+	if (ctx->stop || ctx->tx_stop) {
+		*num_frames = 0;
+		pthread_mutex_unlock(&ctx->data_mutex);
+		return ETIMEDOUT;
+	}
 	ret = pthread_cond_timedwait(&ctx->data_cond_var, &ctx->data_mutex, &timeout);
-	*num_frames = ctx->num_frames_available;
-	ctx->num_frames_available = 0;
+	if (ctx->stop || ctx->tx_stop) {
+		*num_frames = 0;
+		ret = ETIMEDOUT;
+	} else {
+		*num_frames = ctx->num_frames_available;
+		ctx->num_frames_available = 0;
+	}
 	pthread_mutex_unlock(&ctx->data_mutex);
 
 	return ret;
@@ -114,9 +133,9 @@ static void tc_rx_done(struct thread_context *ctx, unsigned int received)
 {
 	if (tc_rx_triggered_tx(ctx)) {
 		workload_signal_and_wait(ctx, received);
-		if (!ctx->stop)
+		if (!ctx->stop && !ctx->tx_stop)
 			tc_signal_rx_to_tx(ctx);
-	} else {
+	} else if (received || (!tb_is_rx_drain_active() && !ctx->tx_stop)) {
 		workload_signal(ctx, received);
 	}
 }
@@ -136,14 +155,19 @@ static enum tc_tx_wait_result tc_wait_for_tx_cycle(struct thread_context *ctx,
 
 		/* Wait for Rx to complete before proceeding with Tx. */
 		pthread_mutex_lock(&ctx->data_mutex);
-		while (!ctx->rx_ready_for_tx || (ctx->desc->tx_model != TC_TX_STANDALONE &&
-						 !ctx->is_first && !ctx->tx_chain_ready)) {
+		while (!ctx->stop && !ctx->tx_stop &&
+		       (!ctx->rx_ready_for_tx || (ctx->desc->tx_model != TC_TX_STANDALONE &&
+						  !ctx->is_first && !ctx->tx_chain_ready))) {
 			ret = pthread_cond_timedwait(&ctx->data_cond_var, &ctx->data_mutex,
 						     &timeout);
 			if (ret == ETIMEDOUT) {
 				pthread_mutex_unlock(&ctx->data_mutex);
 				return TC_TX_WAIT_STOP;
 			}
+		}
+		if (ctx->stop || ctx->tx_stop) {
+			pthread_mutex_unlock(&ctx->data_mutex);
+			return TC_TX_WAIT_STOP;
 		}
 		ctx->rx_ready_for_tx = false;
 		ctx->tx_chain_ready = false;
@@ -194,7 +218,7 @@ void *tc_tx_gen_thread(void *data)
 		return NULL;
 	}
 
-	while (!ctx->stop) {
+	while (!ctx->stop && !ctx->tx_stop) {
 		/* Wait until next period */
 		ret = tc_sleep_until(ctx, &wakeup_time, cycle_time_ns);
 		if (ret)
@@ -366,9 +390,9 @@ static int tc_gen_and_send_frames(struct thread_context *ctx, int socket_fd,
 	return len;
 }
 
-static void tc_gen_and_send_xdp_frames(struct thread_context *ctx, struct xdp_socket *xsk,
-				       uint64_t sequence_counter, uint64_t duration,
-				       uint32_t *frame_number)
+static unsigned int tc_gen_and_send_xdp_frames(struct thread_context *ctx, struct xdp_socket *xsk,
+					       uint64_t sequence_counter, uint64_t duration,
+					       uint32_t *frame_number)
 {
 	const struct traffic_class_config *conf = ctx->conf;
 	struct xdp_tx_time tx_time = {
@@ -394,7 +418,54 @@ static void tc_gen_and_send_xdp_frames(struct thread_context *ctx, struct xdp_so
 		.protocol_type = conf->protocol_type,
 	};
 
-	xdp_gen_and_send_frames(xsk, &xdp);
+	return xdp_gen_and_send_frames(xsk, &xdp);
+}
+
+static void tc_packet_drain_tx(struct thread_context *ctx, int socket_fd)
+{
+	const uint64_t cycle_time_ns = app_config.application_base_cycle_time_ns;
+	struct timespec wakeup_time;
+
+	if (!config_class_tx_timestamp_enabled(ctx->frame_type))
+		return;
+
+	if (clock_gettime(app_config.application_clock_id, &wakeup_time))
+		return;
+
+	if (tc_sleep_until(ctx, &wakeup_time, cycle_time_ns))
+		return;
+
+	tc_process_tx_completions(ctx, socket_fd);
+}
+
+static void tc_xdp_drain_tx(struct thread_context *ctx)
+{
+	const uint64_t cycle_time_ns = app_config.application_base_cycle_time_ns;
+	const bool mirror_enabled = ctx->conf->rx_mirror_enabled;
+	struct xdp_socket *xsk = ctx->xsk;
+	struct timespec wakeup_time;
+	int cycles = 0;
+
+	if (!xsk || !xsk->outstanding_tx)
+		return;
+
+	if (clock_gettime(app_config.application_clock_id, &wakeup_time))
+		return;
+
+	while (!ctx->stop && xsk->outstanding_tx > 0 && cycles < TC_MAX_TX_DRAIN_CYCLES) {
+		if (tc_sleep_until(ctx, &wakeup_time, cycle_time_ns))
+			break;
+
+		if (mirror_enabled) {
+			pthread_mutex_lock(&ctx->xdp_data_mutex);
+			xdp_complete_tx(xsk);
+			pthread_mutex_unlock(&ctx->xdp_data_mutex);
+		} else {
+			xdp_complete_tx_only(xsk);
+		}
+
+		cycles++;
+	}
 }
 
 void *tc_tx_thread(void *data)
@@ -449,8 +520,9 @@ void *tc_tx_thread(void *data)
 		return NULL;
 	}
 
-	while (!ctx->stop) {
+	while (!ctx->stop && !ctx->tx_stop) {
 		enum tc_tx_wait_result wait;
+		bool sent = false;
 		size_t num_frames;
 
 		wait = tc_wait_for_tx_cycle(ctx, &wakeup_time, &num_frames);
@@ -458,6 +530,8 @@ void *tc_tx_thread(void *data)
 			continue;
 		if (wait == TC_TX_WAIT_ERROR)
 			return NULL;
+		if (ctx->stop || ctx->tx_stop)
+			break;
 
 		workload_check_finished(ctx);
 
@@ -468,28 +542,40 @@ void *tc_tx_thread(void *data)
 		 */
 		if (!mirror_enabled) {
 			if (num_frames) {
-				tc_gen_and_send_frames(ctx, socket_fd, &destination,
-						       sequence_counter, duration);
+				int len;
 
+				len = tc_gen_and_send_frames(ctx, socket_fd, &destination,
+							     sequence_counter, duration);
+				sent = len > 0;
 				sequence_counter += conf->num_frames_per_cycle;
 			}
 		} else {
 			size_t len;
+			int len_sent;
 
 			ring_buffer_fetch(ctx->mirror_buffer, received_frames,
 					  received_frames_length, &len);
 
 			/* Len should be a multiple of frame size */
 			num_frames = len / conf->frame_length;
-			tc_send_frames(ctx, received_frames, num_frames, socket_fd, &destination,
-				       duration);
+			len_sent = tc_send_frames(ctx, received_frames, num_frames, socket_fd,
+						  &destination, duration);
+			sent = len_sent > 0;
 		}
 
+		tb_tx_record_effective(sent);
 		tc_signal_next(ctx);
 
 		if (ctx->is_last || ctx->desc->tx_model == TC_TX_STANDALONE)
 			stat_update();
+
+		tb_tx_cycle_end(ctx);
 	}
+
+	if (!ctx->stop && app_config.application_samples)
+		tc_packet_drain_tx(ctx, socket_fd);
+
+	tb_tx_thread_finished();
 
 	return NULL;
 }
@@ -540,8 +626,9 @@ void *tc_xdp_tx_thread(void *data)
 		return NULL;
 	}
 
-	while (!ctx->stop) {
+	while (!ctx->stop && !ctx->tx_stop) {
 		enum tc_tx_wait_result wait;
+		bool sent = false;
 		size_t num_frames;
 
 		wait = tc_wait_for_tx_cycle(ctx, &wakeup_time, &num_frames);
@@ -549,6 +636,8 @@ void *tc_xdp_tx_thread(void *data)
 			continue;
 		if (wait == TC_TX_WAIT_ERROR)
 			return NULL;
+		if (ctx->stop || ctx->tx_stop)
+			break;
 
 		workload_check_finished(ctx);
 
@@ -559,8 +648,11 @@ void *tc_xdp_tx_thread(void *data)
 		 */
 		if (!mirror_enabled) {
 			if (num_frames) {
-				tc_gen_and_send_xdp_frames(ctx, xsk, sequence_counter, duration,
-							   &frame_number);
+				unsigned int xdp_sent;
+
+				xdp_sent = tc_gen_and_send_xdp_frames(ctx, xsk, sequence_counter,
+								      duration, &frame_number);
+				sent = xdp_sent > 0;
 				sequence_counter += num_frames;
 			}
 		} else {
@@ -588,13 +680,23 @@ void *tc_xdp_tx_thread(void *data)
 			xdp_complete_tx(xsk);
 
 			pthread_mutex_unlock(&ctx->xdp_data_mutex);
+
+			sent = received > 0;
 		}
 
+		tb_tx_record_effective(sent);
 		tc_signal_next(ctx);
 
 		if (ctx->is_last || ctx->desc->tx_model == TC_TX_STANDALONE)
 			stat_update();
+
+		tb_tx_cycle_end(ctx);
 	}
+
+	if (!ctx->stop && app_config.application_samples)
+		tc_xdp_drain_tx(ctx);
+
+	tb_tx_thread_finished();
 
 	return NULL;
 }
@@ -662,6 +764,7 @@ void *tc_rx_thread(void *data)
 			 ts_to_ns(&now) < receive_deadline);
 
 		tc_rx_done(ctx, total_received);
+		tb_rx_cycle_end(ctx);
 	}
 
 	return NULL;
@@ -736,6 +839,7 @@ void *tc_xdp_rx_thread(void *data)
 		pthread_mutex_unlock(&ctx->xdp_data_mutex);
 
 		tc_rx_done(ctx, total_received);
+		tb_rx_cycle_end(ctx);
 	}
 
 	return NULL;

@@ -42,6 +42,7 @@ struct thread_context {
 	pthread_t tx_task_id;         /* Sender Thread */
 	pthread_t tx_gen_task_id;     /* Sender generation thread */
 	volatile int stop;            /* Done? */
+	volatile int tx_stop;         /* Stop Tx while Rx drains */
 
 	/* RAW socket related */
 	int socket_fd;                         /* Shared RAW socket */

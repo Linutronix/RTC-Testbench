@@ -626,14 +626,14 @@ static unsigned char *xdp_prepare_tx_desc(struct xdp_socket *xsk, struct xdp_des
 	return data;
 }
 
-void xdp_gen_and_send_frames(struct xdp_socket *xsk, const struct xdp_gen_config *xdp)
+unsigned int xdp_gen_and_send_frames(struct xdp_socket *xsk, const struct xdp_gen_config *xdp)
 {
 	struct timespec tx_time = {};
 	uint32_t idx = 0;
 	size_t i;
 
 	if (xdp->num_frames_per_cycle == 0)
-		return;
+		return 0;
 
 	if (xsk_ring_prod__reserve(&xsk->tx, xdp->num_frames_per_cycle, &idx) <
 	    xdp->num_frames_per_cycle) {
@@ -644,7 +644,7 @@ void xdp_gen_and_send_frames(struct xdp_socket *xsk, const struct xdp_gen_config
 		 */
 		log_message(LOG_LEVEL_ERROR, "XdpTx: Cannot allocate Tx descriptors!\n");
 		xdp_complete_tx_only(xsk);
-		return;
+		return 0;
 	}
 
 	app_clock_get(&tx_time);
@@ -710,12 +710,14 @@ void xdp_gen_and_send_frames(struct xdp_socket *xsk, const struct xdp_gen_config
 		 */
 		stat_frames_sent_batch(xdp->frame_type, xdp->sequence_counter_begin,
 				       xdp->num_frames_per_cycle);
-		return;
+		return xdp->num_frames_per_cycle;
 	}
 #endif
 	/* Normal mode: record SW timestamp for each frame */
 	for (i = 0; i < xdp->num_frames_per_cycle; ++i)
 		stat_frame_sent(xdp->frame_type, xdp->sequence_counter_begin + i);
+
+	return xdp->num_frames_per_cycle;
 }
 
 void xdp_get_timestamp_metadata(void *data, uint64_t *rx_hw_ts, uint64_t *rx_sw_ts)

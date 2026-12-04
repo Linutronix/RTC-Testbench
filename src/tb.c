@@ -24,11 +24,14 @@
 #include "rtc_thread.h"
 #include "stat.h"
 #include "tb.h"
+#include "tc.h"
 #include "thread.h"
 #include "tsn_thread.h"
 #include "udp_thread.h"
 #include "utils.h"
 #include "workload.h"
+
+#define TB_MAX_RX_DRAIN_CYCLES 3
 
 static struct option long_options[] = {
 	{"config", required_argument, NULL, 'c'},
@@ -42,7 +45,25 @@ static struct log_json_thread_context *log_json_thread;
 static struct log_thread_context *log_thread;
 static struct thread_context *g2_threads;
 static struct thread_context *threads;
+static bool is_mirror_mode;
+static bool tx_cycle_effective;
+static bool tx_stopped;
+static bool rx_drain_active;
 static bool stop_requested;
+static uint64_t effective_samples;
+static uint64_t rx_drain_cycles;
+static int active_tx_threads;
+
+static void tb_stop_tx_ctx(struct thread_context *ctx)
+{
+	if (!ctx || !ctx->tx_task_id)
+		return;
+
+	pthread_mutex_lock(&ctx->data_mutex);
+	ctx->tx_stop = 1;
+	pthread_cond_broadcast(&ctx->data_cond_var);
+	pthread_mutex_unlock(&ctx->data_mutex);
+}
 
 static void tb_stop_ctx(struct thread_context *ctx)
 {
@@ -50,6 +71,7 @@ static void tb_stop_ctx(struct thread_context *ctx)
 		return;
 
 	pthread_mutex_lock(&ctx->data_mutex);
+	ctx->tx_stop = 1;
 	ctx->stop = 1;
 	pthread_cond_broadcast(&ctx->data_cond_var);
 	pthread_mutex_unlock(&ctx->data_mutex);
@@ -57,10 +79,49 @@ static void tb_stop_ctx(struct thread_context *ctx)
 	workload_stop(ctx);
 }
 
+static int tb_count_active_tcs(void)
+{
+	int count = 0;
+
+	for (int i = 0; i < NUM_FRAME_TYPES; i++) {
+		if (config_is_tc_active(i))
+			count++;
+	}
+
+	return count;
+}
+
+static bool tb_all_frames_received(void)
+{
+	for (int i = 0; i < NUM_FRAME_TYPES; i++) {
+		if (!config_is_tc_active(i))
+			continue;
+
+		if (stat_get_frames_received(i) < stat_get_frames_sent(i))
+			return false;
+	}
+
+	return true;
+}
+
+void tb_stop_tx(void)
+{
+	if (__atomic_exchange_n(&tx_stopped, true, __ATOMIC_ACQ_REL))
+		return;
+
+	tb_stop_tx_ctx(g2_threads);
+
+	if (threads)
+		for (int i = 0; i < NUM_PN_THREAD_TYPES; i++)
+			tb_stop_tx_ctx(&threads[i]);
+}
+
 void tb_request_stop(void)
 {
 	if (__atomic_exchange_n(&stop_requested, true, __ATOMIC_ACQ_REL))
 		return;
+
+	__atomic_store_n(&tx_stopped, true, __ATOMIC_RELEASE);
 
 	tb_stop_ctx(g2_threads);
 
@@ -71,6 +132,66 @@ void tb_request_stop(void)
 	print_stop_signal();
 }
 
+void tb_tx_record_effective(bool sent)
+{
+	if (!app_config.application_samples || !sent)
+		return;
+
+	__atomic_store_n(&tx_cycle_effective, true, __ATOMIC_RELEASE);
+}
+
+void tb_tx_cycle_end(const struct thread_context *ctx)
+{
+	if (!app_config.application_samples)
+		return;
+
+	if (!(ctx->is_last || (ctx->desc && ctx->desc->tx_model == TC_TX_STANDALONE)))
+		return;
+
+	if (!__atomic_exchange_n(&tx_cycle_effective, false, __ATOMIC_ACQ_REL))
+		return;
+
+	if (__atomic_add_fetch(&effective_samples, 1, __ATOMIC_ACQ_REL) >=
+	    app_config.application_samples)
+		tb_stop_tx();
+}
+
+void tb_tx_thread_finished(void)
+{
+	if (!app_config.application_samples)
+		return;
+
+	if (!__atomic_load_n(&tx_stopped, __ATOMIC_ACQUIRE))
+		return;
+
+	if (__atomic_sub_fetch(&active_tx_threads, 1, __ATOMIC_ACQ_REL) == 0) {
+		if (is_mirror_mode)
+			tb_request_stop();
+		else
+			__atomic_store_n(&rx_drain_active, true, __ATOMIC_RELEASE);
+	}
+}
+
+bool tb_is_rx_drain_active(void)
+{
+	return __atomic_load_n(&rx_drain_active, __ATOMIC_ACQUIRE);
+}
+
+void tb_rx_cycle_end(const struct thread_context *ctx)
+{
+	if (!app_config.application_samples || is_mirror_mode)
+		return;
+
+	if (!(ctx->is_first || (ctx->desc && ctx->desc->tx_model == TC_TX_STANDALONE)))
+		return;
+
+	if (!__atomic_load_n(&rx_drain_active, __ATOMIC_ACQUIRE))
+		return;
+
+	if (tb_all_frames_received() || ++rx_drain_cycles >= TB_MAX_RX_DRAIN_CYCLES)
+		tb_request_stop();
+}
+
 static void term_handler(int __unused sig)
 {
 	int i;
@@ -79,12 +200,16 @@ static void term_handler(int __unused sig)
 
 	print_stop = 1;
 
-	if (g2_threads)
+	if (g2_threads) {
+		g2_threads->tx_stop = 1;
 		g2_threads->stop = 1;
+	}
 
 	if (threads)
-		for (i = 0; i < NUM_PN_THREAD_TYPES; i++)
+		for (i = 0; i < NUM_PN_THREAD_TYPES; i++) {
+			threads[i].tx_stop = 1;
 			threads[i].stop = 1;
+		}
 }
 
 static void reset_stats_handler(int __unused sig)
@@ -185,6 +310,8 @@ void tb_startup(int argc, char *argv[], struct tb_startup_mode *mode)
 
 	setup_signals();
 
+	is_mirror_mode = mode->is_mirror;
+
 	ret = log_init();
 	if (ret) {
 		fprintf(stderr, "Failed to initialize logging!\n");
@@ -242,6 +369,7 @@ void tb_startup(int argc, char *argv[], struct tb_startup_mode *mode)
 	}
 
 	print_init();
+	active_tx_threads = tb_count_active_tcs();
 
 	ret = generic_l2_threads_create(g2_threads);
 	if (ret) {

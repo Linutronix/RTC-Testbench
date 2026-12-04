@@ -22,6 +22,7 @@
 #include "net.h"
 #include "net_def.h"
 #include "stat.h"
+#include "tb.h"
 #include "tc.h"
 #include "thread.h"
 #include "udp_thread.h"
@@ -48,8 +49,8 @@ static void udp_initialize_frame(struct thread_context *thread_context, unsigned
 	/* Padding: '\0' */
 }
 
-static void udp_send_frame(struct thread_context *thread_context, const unsigned char *frame_data,
-			   size_t frame_length, size_t num_frames_per_cycle)
+static int udp_send_frame(struct thread_context *thread_context, const unsigned char *frame_data,
+			  size_t frame_length, size_t num_frames_per_cycle)
 {
 	struct reference_meta_data *meta;
 	struct timespec tx_time = {};
@@ -72,15 +73,16 @@ static void udp_send_frame(struct thread_context *thread_context, const unsigned
 	if (ret < 0) {
 		log_message(LOG_LEVEL_ERROR, "%sTx: send() for %" PRIu64 " failed: %s\n",
 			    thread_context->traffic_class, sequence_counter, strerror(errno));
-		return;
+		return -1;
 	}
 
 	stat_frame_sent(thread_context->frame_type, sequence_counter);
+	return 0;
 }
 
-static void udp_gen_and_send_frame(struct thread_context *thread_context, unsigned char *frame_data,
-				   size_t frame_length, size_t num_frames_per_cycle,
-				   uint64_t sequence_counter)
+static int udp_gen_and_send_frame(struct thread_context *thread_context, unsigned char *frame_data,
+				  size_t frame_length, size_t num_frames_per_cycle,
+				  uint64_t sequence_counter)
 {
 	struct reference_meta_data *meta;
 	struct timespec tx_time = {};
@@ -101,10 +103,11 @@ static void udp_gen_and_send_frame(struct thread_context *thread_context, unsign
 	if (ret < 0) {
 		log_message(LOG_LEVEL_ERROR, "%sTx: send() for %" PRIu64 " failed: %s\n",
 			    thread_context->traffic_class, sequence_counter, strerror(errno));
-		return;
+		return -1;
 	}
 
 	stat_frame_sent(thread_context->frame_type, sequence_counter);
+	return 0;
 }
 
 static void *udp_tx_thread_routine(void *data)
@@ -121,7 +124,8 @@ static void *udp_tx_thread_routine(void *data)
 
 	udp_initialize_frame(thread_context, frame);
 
-	while (!thread_context->stop) {
+	while (!thread_context->stop && !thread_context->tx_stop) {
+		bool sent = false;
 		size_t num_frames, i;
 		int ret;
 
@@ -130,6 +134,8 @@ static void *udp_tx_thread_routine(void *data)
 		/* In case of shutdown a signal may be missing. */
 		if (ret == ETIMEDOUT)
 			continue;
+		if (thread_context->stop || thread_context->tx_stop)
+			break;
 
 		/*
 		 * Send UdpFrames, two possibilites:
@@ -138,10 +144,12 @@ static void *udp_tx_thread_routine(void *data)
 		 */
 		if (!mirror_enabled) {
 			/* Send UdpFrames */
-			for (i = 0; i < num_frames; ++i)
-				udp_gen_and_send_frame(
-					thread_context, frame, udp_config->frame_length,
-					udp_config->num_frames_per_cycle, sequence_counter++);
+			for (i = 0; i < num_frames; ++i) {
+				if (!udp_gen_and_send_frame(
+					    thread_context, frame, udp_config->frame_length,
+					    udp_config->num_frames_per_cycle, sequence_counter++))
+					sent = true;
+			}
 		} else {
 			size_t len;
 
@@ -149,18 +157,25 @@ static void *udp_tx_thread_routine(void *data)
 					  received_frames_length, &len);
 
 			/* Len should be a multiple of frame size */
-			for (i = 0; i < len / udp_config->frame_length; ++i)
-				udp_send_frame(thread_context,
-					       received_frames + i * udp_config->frame_length,
-					       udp_config->frame_length,
-					       udp_config->num_frames_per_cycle);
+			for (i = 0; i < len / udp_config->frame_length; ++i) {
+				if (!udp_send_frame(thread_context,
+						    received_frames + i * udp_config->frame_length,
+						    udp_config->frame_length,
+						    udp_config->num_frames_per_cycle))
+					sent = true;
+			}
 		}
 
+		tb_tx_record_effective(sent);
 		tc_signal_next(thread_context);
 
 		if (thread_context->is_last)
 			stat_update();
+
+		tb_tx_cycle_end(thread_context);
 	}
+
+	tb_tx_thread_finished();
 
 	return NULL;
 }
