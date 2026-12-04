@@ -7,6 +7,7 @@
 #define _LOG_JSON_H_
 
 #include <netdb.h>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 
@@ -14,6 +15,8 @@ struct log_json_thread_context {
 	struct sockaddr_storage dest;
 	socklen_t dest_len;
 	pthread_t pid;
+	pthread_mutex_t mutex;
+	pthread_cond_t cond;
 	int socket;
 	volatile int stop;
 };

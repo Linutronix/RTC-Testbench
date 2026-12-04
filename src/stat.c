@@ -213,6 +213,25 @@ void stat_update(void)
 	}
 }
 
+void stat_flush(void)
+{
+	pthread_mutex_lock(&global_statistics_mutex);
+	memcpy(&global_statistics_for_log, &global_statistics, sizeof(global_statistics));
+#if defined(WITH_MQTT)
+	for (int i = 0; i < NUM_FRAME_TYPES; i++) {
+		if (statistics_per_period[i].frames_sent ||
+		    statistics_per_period[i].frames_received) {
+			memcpy(&statistics_per_period_for_log, &statistics_per_period,
+			       sizeof(statistics_per_period));
+			for (int j = 0; j < NUM_FRAME_TYPES; j++)
+				stat_reset(&statistics_per_period[j]);
+			break;
+		}
+	}
+#endif
+	pthread_mutex_unlock(&global_statistics_mutex);
+}
+
 void stat_get_global_stats(struct statistics *stats, size_t len)
 {
 	if (len < sizeof(global_statistics_for_log))
@@ -230,6 +249,8 @@ void stat_get_stats_per_period(struct statistics *stats, size_t len)
 
 	pthread_mutex_lock(&global_statistics_mutex);
 	memcpy(stats, &statistics_per_period_for_log, sizeof(statistics_per_period_for_log));
+	for (int i = 0; i < NUM_FRAME_TYPES; i++)
+		stat_reset(&statistics_per_period_for_log[i]);
 	pthread_mutex_unlock(&global_statistics_mutex);
 }
 

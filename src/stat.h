@@ -145,6 +145,7 @@ void stat_frame_received(enum stat_frame_type frame_type, uint64_t cycle_number,
 			 bool payload_mismatch, bool frame_id_mismatch, uint64_t tx_timestamp,
 			 uint64_t rx_hw_timestamp, uint64_t rx_sw_timestamp);
 void stat_update(void);
+void stat_flush(void);
 void stat_get_global_stats(struct statistics *stats, size_t len);
 void stat_get_stats_per_period(struct statistics *stats, size_t len);
 void stat_frame_workload(int id, enum stat_frame_type, uint64_t cycle_number,

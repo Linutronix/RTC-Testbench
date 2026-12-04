@@ -33,6 +33,10 @@ struct log_mqtt_thread_context *log_mqtt_thread_create(void)
 	return NULL;
 }
 
+void log_mqtt_thread_stop(struct log_mqtt_thread_context *thread_context)
+{
+}
+
 void log_mqtt_thread_wait_for_finish(struct log_mqtt_thread_context *thread_context)
 {
 }
@@ -74,12 +78,32 @@ static void log_mqtt_on_connect(struct mosquitto *mosq, void __unused *obj, int 
 		mosquitto_disconnect(mosq);
 }
 
+static void log_mqtt_publish_all(struct log_mqtt_thread_context *mqtt_context,
+				 bool only_if_nonempty)
+{
+	/* Get latest statistics data */
+	stat_get_stats_per_period(statistics_per_period, sizeof(statistics_per_period));
+
+	/* Publish via MQTT */
+	for (int i = 0; i < NUM_FRAME_TYPES; i++) {
+		if (!config_is_tc_active(i))
+			continue;
+
+		if (only_if_nonempty && !statistics_per_period[i].frames_sent &&
+		    !statistics_per_period[i].frames_received)
+			continue;
+
+		log_mqtt_add_traffic_class(mqtt_context->mosq, app_config.log_mqtt_measurement_name,
+					   i, &statistics_per_period[i]);
+	}
+}
+
 static void *log_mqtt_thread_routine(void *data)
 {
 	uint64_t period_ns = app_config.stats_collection_interval_ns;
 	struct log_mqtt_thread_context *mqtt_context = data;
+	struct timespec wakeup_time;
 	int ret, connect_status;
-	struct timespec time;
 
 	mosquitto_lib_init();
 
@@ -109,33 +133,36 @@ static void *log_mqtt_thread_routine(void *data)
 	 * Send the statistics periodically to the MQTT broker.  This thread can run with low
 	 * priority to not influence to Application Tasks that much.
 	 */
-	ret = clock_gettime(app_config.application_clock_id, &time);
+	ret = clock_gettime(CLOCK_MONOTONIC, &wakeup_time);
 	if (ret) {
 		fprintf(stderr, "MQTT: clock_gettime() failed: %s!\n", strerror(errno));
 		goto err_time;
 	}
 
 	while (!mqtt_context->stop) {
-		int i;
+		increment_period(&wakeup_time, period_ns);
 
-		increment_period(&time, period_ns);
-		ret = clock_nanosleep(app_config.application_clock_id, TIMER_ABSTIME, &time, NULL);
-		if (ret) {
-			pthread_error(ret, "MQTT: clock_nanosleep() failed");
-			goto err_time;
+		pthread_mutex_lock(&mqtt_context->mutex);
+		while (!mqtt_context->stop) {
+			ret = pthread_cond_timedwait(&mqtt_context->cond, &mqtt_context->mutex,
+						     &wakeup_time);
+			if (ret == ETIMEDOUT)
+				break;
+			if (ret) {
+				pthread_mutex_unlock(&mqtt_context->mutex);
+				pthread_error(ret, "MQTT: pthread_cond_timedwait() failed");
+				goto err_time;
+			}
 		}
+		pthread_mutex_unlock(&mqtt_context->mutex);
 
-		/* Get latest statistics data */
-		stat_get_stats_per_period(statistics_per_period, sizeof(statistics_per_period));
+		if (mqtt_context->stop)
+			break;
 
-		/* Publish via MQTT */
-		for (i = 0; i < NUM_FRAME_TYPES; i++) {
-			if (config_is_tc_active(i))
-				log_mqtt_add_traffic_class(mqtt_context->mosq,
-							   app_config.log_mqtt_measurement_name, i,
-							   &statistics_per_period[i]);
-		}
+		log_mqtt_publish_all(mqtt_context, false);
 	}
+
+	log_mqtt_publish_all(mqtt_context, true);
 
 err_mqtt_outof_memory:
 err_mqtt_connect:
@@ -158,6 +185,9 @@ struct log_mqtt_thread_context *log_mqtt_thread_create(void)
 	mqtt_context = calloc(1, sizeof(*mqtt_context));
 	if (!mqtt_context)
 		return NULL;
+
+	init_mutex(&mqtt_context->mutex);
+	init_condition_variable(&mqtt_context->cond);
 
 	ret = create_rt_thread(&mqtt_context->mqtt_log_task_id, app_config.log_mqtt_thread_priority,
 			       app_config.log_mqtt_thread_cpu, log_mqtt_thread_routine,
@@ -186,7 +216,11 @@ void log_mqtt_thread_stop(struct log_mqtt_thread_context *thread_context)
 	if (!thread_context)
 		return;
 
+	pthread_mutex_lock(&thread_context->mutex);
 	thread_context->stop = 1;
+	pthread_cond_signal(&thread_context->cond);
+	pthread_mutex_unlock(&thread_context->mutex);
+
 	pthread_join(thread_context->mqtt_log_task_id, NULL);
 }
 

@@ -27,6 +27,8 @@ struct log_thread_context {
 	pthread_t log_task_id;
 	struct ring_buffer *log_ring_buffer;
 	unsigned char *log_data;
+	pthread_mutex_t mutex;
+	pthread_cond_t cond;
 	volatile int stop;
 	FILE *file_handle;
 };

@@ -49,41 +49,60 @@ static void log_json_add_traffic_class(struct log_json_thread_context *ctx,
 			    strerror(errno));
 }
 
+static void log_json_publish_all(struct log_json_thread_context *ctx)
+{
+	struct statistics stats[NUM_FRAME_TYPES];
+
+	/* Get latest statistics data */
+	stat_get_global_stats(stats, sizeof(stats));
+
+	/* Publish via UDP */
+	for (int i = 0; i < NUM_FRAME_TYPES; i++) {
+		if (config_is_tc_active(i))
+			log_json_add_traffic_class(ctx, i, &stats[i]);
+	}
+}
+
 static void *log_json_publisher(void *data)
 {
 	struct log_json_thread_context *ctx = data;
 	uint64_t period = app_config.stats_collection_interval_ns;
-	struct statistics stats[NUM_FRAME_TYPES];
-	struct timespec time;
+	struct timespec wakeup_time;
 	int ret;
 
 	/*
 	 * Send the statistics periodically to the JSON/UDP host. This thread can run with low
 	 * priority to not influence to Application Tasks that much.
 	 */
-	ret = clock_gettime(app_config.application_clock_id, &time);
+	ret = clock_gettime(CLOCK_MONOTONIC, &wakeup_time);
 	if (ret) {
 		fprintf(stderr, "JSON: clock_gettime() failed: %s!\n", strerror(errno));
 		goto out;
 	}
 
 	while (!ctx->stop) {
-		increment_period(&time, period);
-		ret = clock_nanosleep(app_config.application_clock_id, TIMER_ABSTIME, &time, NULL);
-		if (ret) {
-			pthread_error(ret, "JSON: clock_nanosleep() failed");
-			goto out;
-		}
+		increment_period(&wakeup_time, period);
 
-		/* Get latest statistics data */
-		stat_get_global_stats(stats, sizeof(stats));
-
-		/* Publish via UDP */
-		for (int i = 0; i < NUM_FRAME_TYPES; i++) {
-			if (config_is_tc_active(i))
-				log_json_add_traffic_class(ctx, i, &stats[i]);
+		pthread_mutex_lock(&ctx->mutex);
+		while (!ctx->stop) {
+			ret = pthread_cond_timedwait(&ctx->cond, &ctx->mutex, &wakeup_time);
+			if (ret == ETIMEDOUT)
+				break;
+			if (ret) {
+				pthread_mutex_unlock(&ctx->mutex);
+				pthread_error(ret, "JSON: pthread_cond_timedwait() failed");
+				goto out;
+			}
 		}
+		pthread_mutex_unlock(&ctx->mutex);
+
+		if (ctx->stop)
+			break;
+
+		log_json_publish_all(ctx);
 	}
+
+	log_json_publish_all(ctx);
 
 out:
 	return NULL;
@@ -109,6 +128,9 @@ struct log_json_thread_context *log_json_thread_create(void)
 		goto err_socket;
 	}
 
+	init_mutex(&ctx->mutex);
+	init_condition_variable(&ctx->cond);
+
 	/* Start dedicated JSON/UDP pubslishing thread */
 	ret = create_rt_thread(&ctx->pid, app_config.log_json_thread_priority,
 			       app_config.log_json_thread_cpu, log_json_publisher, ctx,
@@ -133,7 +155,11 @@ void log_json_thread_stop(struct log_json_thread_context *ctx)
 	if (!ctx)
 		return;
 
+	pthread_mutex_lock(&ctx->mutex);
 	ctx->stop = 1;
+	pthread_cond_signal(&ctx->cond);
+	pthread_mutex_unlock(&ctx->mutex);
+
 	pthread_join(ctx->pid, NULL);
 }
 

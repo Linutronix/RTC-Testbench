@@ -28,6 +28,7 @@
 #include "tsn_thread.h"
 #include "udp_thread.h"
 #include "utils.h"
+#include "workload.h"
 
 static struct option long_options[] = {
 	{"config", required_argument, NULL, 'c'},
@@ -41,6 +42,34 @@ static struct log_json_thread_context *log_json_thread;
 static struct log_thread_context *log_thread;
 static struct thread_context *g2_threads;
 static struct thread_context *threads;
+static bool stop_requested;
+
+static void tb_stop_ctx(struct thread_context *ctx)
+{
+	if (!ctx || !ctx->tx_task_id)
+		return;
+
+	pthread_mutex_lock(&ctx->data_mutex);
+	ctx->stop = 1;
+	pthread_cond_broadcast(&ctx->data_cond_var);
+	pthread_mutex_unlock(&ctx->data_mutex);
+
+	workload_stop(ctx);
+}
+
+void tb_request_stop(void)
+{
+	if (__atomic_exchange_n(&stop_requested, true, __ATOMIC_ACQ_REL))
+		return;
+
+	tb_stop_ctx(g2_threads);
+
+	if (threads)
+		for (int i = 0; i < NUM_PN_THREAD_TYPES; i++)
+			tb_stop_ctx(&threads[i]);
+
+	print_stop_signal();
+}
 
 static void term_handler(int __unused sig)
 {
@@ -49,15 +78,6 @@ static void term_handler(int __unused sig)
 	printf("Stopping all application threads...\n");
 
 	print_stop = 1;
-
-	if (log_mqtt_thread)
-		log_mqtt_thread->stop = 1;
-
-	if (log_json_thread)
-		log_json_thread->stop = 1;
-
-	if (log_thread)
-		log_thread->stop = 1;
 
 	if (g2_threads)
 		g2_threads->stop = 1;
@@ -220,6 +240,9 @@ void tb_startup(int argc, char *argv[], struct tb_startup_mode *mode)
 		fprintf(stderr, "Failed to allocate Generic L2 Threads!\n");
 		exit(EXIT_FAILURE);
 	}
+
+	print_init();
+
 	ret = generic_l2_threads_create(g2_threads);
 	if (ret) {
 		fprintf(stderr, "Failed to create and start Generic L2 Threads!\n");
@@ -287,6 +310,8 @@ void tb_startup(int argc, char *argv[], struct tb_startup_mode *mode)
 
 	print_stats();
 
+	tb_request_stop();
+
 	tsn_high_threads_wait_for_finish(&threads[TSN_HIGH_THREAD]);
 	tsn_low_threads_wait_for_finish(&threads[TSN_LOW_THREAD]);
 	rtc_threads_wait_for_finish(&threads[RTC_THREAD]);
@@ -296,9 +321,13 @@ void tb_startup(int argc, char *argv[], struct tb_startup_mode *mode)
 	udp_high_threads_wait_for_finish(&threads[UDP_HIGH_THREAD]);
 	udp_low_threads_wait_for_finish(&threads[UDP_LOW_THREAD]);
 	generic_l2_threads_wait_for_finish(g2_threads);
-	log_mqtt_thread_wait_for_finish(log_mqtt_thread);
-	log_json_thread_wait_for_finish(log_json_thread);
-	log_thread_wait_for_finish(log_thread);
+
+	stat_flush();
+	print_final_stats();
+
+	log_mqtt_thread_stop(log_mqtt_thread);
+	log_json_thread_stop(log_json_thread);
+	log_thread_stop(log_thread);
 
 	if (mode->use_histogram)
 		histogram_write();
