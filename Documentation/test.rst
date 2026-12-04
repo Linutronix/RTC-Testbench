@@ -87,8 +87,11 @@ wrapper scripts which perform all four steps at once. Note that these scripts co
 network interface names, which have to be adjusted.
 
 The ``reference`` and ``mirror`` applications can be stopped with Ctrl-C and started again e.g. for
-testing changes in the YAML configurations. However, the ``mirror`` has to be always started before
-the ``reference``. This is due to the internal sequence counting mechanism.
+testing changes in the YAML configurations. For repeatable fixed-length experiments,
+``ApplicationSamples`` can be configured so each invocation runs for an exact number of effective
+sample cycles and exits gracefully (``mirror`` excludes pre-traffic idle cycles while waiting for
+``reference``). However, the ``mirror`` has to be always started before the ``reference``. This is
+due to the internal sequence counting mechanism.
 
 For use of the integrated TSN NICs on Intel Elkhart Lake a different configuration is required:
 

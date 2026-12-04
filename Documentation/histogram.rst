@@ -20,8 +20,8 @@ time. However, it does not show the distribution of the round-trip times. For ex
 distribution is of interest to see the relation of outliers in contrast to regular case.
 
 Therefore, the Linux RealTime Communication Testbench also includes the possibility to generate a histogram file after
-a successful run. The histogram itself is a text file which can be easily plotted e.g., with
-``gnuplot``.
+a successful run (either upon ``SIGINT``/``SIGTERM`` or when ``ApplicationSamples`` completes). The
+histogram itself is a text file which can be easily plotted e.g., with ``gnuplot``.
 
 The histogram functionality is disabled by default. To enable it, apply the following options the
 configuration file of the ``reference`` application.

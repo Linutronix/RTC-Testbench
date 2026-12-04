@@ -58,6 +58,10 @@ The ``reference`` and ``mirror`` programs handle the following signals:
    * - SIGUSR1
      - Reset global statistics (e.g. log file). Useful only for testing.
 
+When ``ApplicationSamples`` is configured to a non-zero value, ``reference`` and ``mirror``
+automatically perform the same graceful shutdown once that number of effective sample cycles has
+completed, flushing final statistics, log files, and histograms before exiting.
+
 Non-root User
 ^^^^^^^^^^^^^
 
