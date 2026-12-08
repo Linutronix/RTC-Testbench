@@ -219,7 +219,8 @@ Possible parameters include:
      - Path to log file
 
    * - LogLevel (String)
-     - Log level, one of ``Debug``, ``Info``, ``Warning``, ``Error``
+     - Log level, one of ``Debug``, ``Info``, ``Warning``, ``Error`` (case insensitive). Default is
+       ``Info``.
 
    * - StatsCollectionIntervalNS (Integer)
      - Interval in which a summary of the data is generated, typically 1s, i.e. 1000000000Ns
