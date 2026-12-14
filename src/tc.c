@@ -813,7 +813,7 @@ int tc_threads_create(struct thread_context *ctx)
 		}
 	} else {
 		ctx->xsk = NULL;
-		ctx->socket_fd = ctx->desc->ops.create_socket();
+		ctx->socket_fd = ctx->desc->ops.create_socket(ctx);
 		if (ctx->socket_fd < 0) {
 			fprintf(stderr, "Failed to create %sSocket!\n", ctx->traffic_class);
 			ret = -errno;

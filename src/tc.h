@@ -34,8 +34,8 @@ struct traffic_class_ops {
 	/* Receive frame callback */
 	int (*receive_frame)(void *data, unsigned char *frame_data, size_t len);
 
-	/* Raw socket creation function */
-	int (*create_socket)(void);
+	/* Socket creation function */
+	int (*create_socket)(struct thread_context *ctx);
 
 	/* Tx/Rx thread depending on socket type: AF_PACKET or AF_XDP */
 	void *(*tx_thread)(void *data);

@@ -459,7 +459,7 @@ err_filter:
 	return -errno;
 }
 
-int create_tsn_high_socket(void)
+int create_tsn_high_socket(struct thread_context __unused *ctx)
 {
 	/* Adjust filter: VLAN TCI */
 	tsn_high_frame_filter[3].k = app_config.classes[TSN_HIGH_FRAME_TYPE].vid |
@@ -469,7 +469,7 @@ int create_tsn_high_socket(void)
 			     ARRAY_SIZE(tsn_high_frame_filter));
 }
 
-int create_tsn_low_socket(void)
+int create_tsn_low_socket(struct thread_context __unused *ctx)
 {
 	/* Adjust filter: VLAN TCI */
 	tsn_low_frame_filter[3].k = app_config.classes[TSN_LOW_FRAME_TYPE].vid |
@@ -479,7 +479,7 @@ int create_tsn_low_socket(void)
 			     ARRAY_SIZE(tsn_low_frame_filter));
 }
 
-int create_rtc_socket(void)
+int create_rtc_socket(struct thread_context __unused *ctx)
 {
 	/* Adjust filter: VLAN TCI */
 	rtc_frame_filter[3].k = app_config.classes[RTC_FRAME_TYPE].vid |
@@ -488,7 +488,7 @@ int create_rtc_socket(void)
 	return create_socket(RTC_FRAME_TYPE, rtc_frame_filter, ARRAY_SIZE(rtc_frame_filter));
 }
 
-int create_rta_socket(void)
+int create_rta_socket(struct thread_context __unused *ctx)
 {
 	/* Adjust filter: VLAN TCI */
 	rta_frame_filter[3].k = app_config.classes[RTA_FRAME_TYPE].vid |
@@ -497,7 +497,7 @@ int create_rta_socket(void)
 	return create_socket(RTA_FRAME_TYPE, rta_frame_filter, ARRAY_SIZE(rta_frame_filter));
 }
 
-int create_dcp_socket(void)
+int create_dcp_socket(struct thread_context __unused *ctx)
 {
 	/* Adjust filter: VLAN TCI */
 	dcp_frame_filter[3].k = app_config.classes[DCP_FRAME_TYPE].vid |
@@ -506,12 +506,12 @@ int create_dcp_socket(void)
 	return create_socket(DCP_FRAME_TYPE, dcp_frame_filter, ARRAY_SIZE(dcp_frame_filter));
 }
 
-int create_lldp_socket(void)
+int create_lldp_socket(struct thread_context __unused *ctx)
 {
 	return create_socket(LLDP_FRAME_TYPE, lldp_frame_filter, ARRAY_SIZE(lldp_frame_filter));
 }
 
-int create_generic_l2_socket(void)
+int create_generic_l2_socket(struct thread_context __unused *ctx)
 {
 	/* Adjust filter: EtherType and VLAN TCI */
 	generic_l2_frame_filter[1].k = app_config.classes[GENERICL2_FRAME_TYPE].ether_type;
@@ -523,7 +523,7 @@ int create_generic_l2_socket(void)
 			     ARRAY_SIZE(generic_l2_frame_filter));
 }
 
-int create_ethercat_socket(void)
+int create_ethercat_socket(struct thread_context __unused *ctx)
 {
 	return create_socket(GENERICL2_FRAME_TYPE, ethercat_frame_filter,
 			     ARRAY_SIZE(ethercat_frame_filter));

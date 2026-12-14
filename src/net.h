@@ -13,14 +13,16 @@
 
 #include "net_def.h"
 
-int create_tsn_high_socket(void);
-int create_tsn_low_socket(void);
-int create_rtc_socket(void);
-int create_rta_socket(void);
-int create_dcp_socket(void);
-int create_lldp_socket(void);
-int create_generic_l2_socket(void);
-int create_ethercat_socket(void);
+struct thread_context;
+
+int create_tsn_high_socket(struct thread_context *ctx);
+int create_tsn_low_socket(struct thread_context *ctx);
+int create_rtc_socket(struct thread_context *ctx);
+int create_rta_socket(struct thread_context *ctx);
+int create_dcp_socket(struct thread_context *ctx);
+int create_lldp_socket(struct thread_context *ctx);
+int create_generic_l2_socket(struct thread_context *ctx);
+int create_ethercat_socket(struct thread_context *ctx);
 int create_udp_socket(const char *udp_destination, const char *udp_source, const char *udp_port,
 		      int socket_priority, struct sockaddr_storage *destination,
 		      socklen_t *dest_len);
