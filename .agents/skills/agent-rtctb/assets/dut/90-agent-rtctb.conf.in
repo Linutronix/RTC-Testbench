@@ -1,0 +1,10 @@
+# /etc/security/limits.d/90-@AGENT_USER@.conf
+#
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (C) 2026 Intel Corporation
+# Authors:
+#   Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
+#
+# Grants RTC-Testbench SCHED_FIFO priority @RTPRIO@ and unlimited AF_XDP/BPF memlock
+@AGENT_USER@   -   rtprio     @RTPRIO@
+@AGENT_USER@   -   memlock    unlimited

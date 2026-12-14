@@ -1,0 +1,14 @@
+# /etc/sudoers.d/@AGENT_USER@
+#
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (C) 2026 Intel Corporation
+# Authors:
+#   Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
+#
+# WARNING: this grants unrestricted passwordless root to @AGENT_USER@. The secure_path
+# below only puts the NIC guard shims (ip, tc, ethtool, devlink, modprobe) first in PATH
+# to prevent accidents; it is not a security boundary. Use dedicated lab machines only.
+# NOPASSWD already skips authentication; avoid "Defaults !authenticate", which sudo-rs
+# (the default sudo on recent Ubuntu releases) rejects.
+Defaults:@AGENT_USER@ secure_path="/usr/local/libexec/agent-rtctb-guard:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+@AGENT_USER@ ALL=(root) NOPASSWD: ALL
