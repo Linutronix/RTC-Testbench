@@ -74,8 +74,7 @@ Possible parameters include:
 
    * - ApplicationRxTriggeredTx (Boolean)
      - Mirror only: trigger Tx threads after Rx threads and any enabled Rx workload finish.
-       When enabled, ``ApplicationTxBaseOffsetNS`` does not schedule Tx threads. Not supported
-       in combination with UDP traffic classes.
+       When enabled, ``ApplicationTxBaseOffsetNS`` does not schedule Tx threads.
 
    * - ApplicationXdpProgram (String)
      - Application specific XDP program (eBPF object file), e.g., ``xdp_kern_profinet_vid100.o``.

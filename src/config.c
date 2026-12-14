@@ -1340,14 +1340,6 @@ bool config_sanity_check(bool mirror_enabled)
 		return false;
 	}
 
-	/* UDP does not use the generic tc.c engine and hence doesn't support Rx-triggered Tx. */
-	if (app_config.application_rx_triggered_tx &&
-	    (config_is_tc_active(UDP_HIGH_FRAME_TYPE) || config_is_tc_active(UDP_LOW_FRAME_TYPE))) {
-		fprintf(stderr,
-			"ApplicationRxTriggeredTx is not supported in combination with UDP!\n");
-		return false;
-	}
-
 	/* Rx offset should be <= cycle time. */
 	if (app_config.application_rx_base_offset_ns > app_config.application_base_cycle_time_ns) {
 		fprintf(stderr, "ApplicationRxBaseOffsetNS should be less than "
