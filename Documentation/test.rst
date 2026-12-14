@@ -26,7 +26,8 @@ not. Also the outlier statistics indicate whether frames have missed the expecte
 In order to perform test runs two machines are required. They need to be connected either via an
 Ethernet (TSN) network or back to back. The link speed can be 100Mbit/s, 1Gbit/s or even
 higher. Before the reference and mirror application are started the network interface needs to
-configured. Furthermore, PTP has to be used.
+configured. Furthermore, PTP has to be used. The two machines can also be driven remotely from one
+workstation, for example by a coding agent, see :doc:`agentic_coding`.
 
 For every simulation there are four steps required. Example for Intel x86 platform with i225:
 
