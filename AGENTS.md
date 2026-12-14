@@ -90,6 +90,27 @@ round-trip time should stay below 2× the cycle time, with zero lost or damaged 
 `Documentation/test.rst` for the full catalogue of scenarios (multi-middleware, PTM, netload,
 busypolling, working clock, etc.) and their hardware requirements.
 
+### Running a scenario on remote target hardware (`agent-rtctb`)
+
+This applies **only** when you are asked to run or debug a test scenario on target hardware, i.e.
+on a pair of remote machines reachable over SSH. It is not needed for building, unit tests, code
+changes, reviews or documentation. The skill in `.agents/skills/agent-rtctb/SKILL.md` documents the
+`agent-rtctb` command. The key rules:
+
+- Run `agent-rtctb list-hosts` first and ask the user which two hosts, test NICs and scenario to
+  use. Any host can be `reference` or `mirror`, depending on the cabling.
+- Get the current worktree onto the targets with `sync` and `build`. Start scenarios with
+  `run-pair` (it starts the `mirror` first) or `exec`, and collect diagnostics with `sysinfo`
+  (read `extracted/00-SUMMARY.txt` first). The testbench's own statistics are written to the
+  YAML `LogFile` on the target, which `run-pair` does not fetch.
+- Reset NICs with `reset-nic` only. Never call `modprobe -r` or write to `/sys/bus/pci` directly.
+- Results live outside the repository (`agent-rtctb results-dir`). They contain lab identifiers:
+  never commit them or paste them into issues or pull requests.
+- The agent account on a target has unrestricted root. Never run `setup-dut` on your own; the user
+  provisions targets.
+
+See `Documentation/agentic_coding.rst` for the setup and the security considerations.
+
 Validate a kernel config against the testbench's requirements with:
 
 ```bash
@@ -209,4 +230,5 @@ black/isort/flake8 (Python scripts), shfmt (shell), and yamlfmt. CI workflows li
 Source docs are reStructuredText under `Documentation/` (Sphinx; published at
 https://docs.rtc-testbench.de). `build.rst`, `test.rst`, `configuration.rst`,
 `security.rst`, `workload.rst`, and `mqtt.rst` are the most useful references. Update them when
-behavior or config options change.
+behavior or config options change. `agentic_coding.rst` covers the agent tooling; update it, and
+`.agents/skills/agent-rtctb/SKILL.md`, when `agent-rtctb` subcommands or options change.
