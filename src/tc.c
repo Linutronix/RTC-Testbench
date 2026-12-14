@@ -434,17 +434,23 @@ void *tc_tx_thread(void *data)
 	const bool mirror_enabled = conf->rx_mirror_enabled;
 	uint64_t sequence_counter = 0;
 	struct timespec wakeup_time;
-	uint32_t link_speed;
+	uint64_t duration = 0;
 	int ret, socket_fd;
-	uint64_t duration;
 
 	socket_fd = ctx->socket_fd;
 
-	ret = get_interface_link_speed(conf->interface, &link_speed);
-	if (ret) {
-		log_message(LOG_LEVEL_ERROR, "%sTx: Failed to get link speed!\n",
-			    ctx->traffic_class);
-		return NULL;
+	/* The frame duration is only required to calculate the Tx launch time. */
+	if (conf->tx_time_enabled) {
+		uint32_t link_speed;
+
+		ret = get_interface_link_speed(conf->interface, &link_speed);
+		if (ret) {
+			log_message(LOG_LEVEL_ERROR, "%sTx: Failed to get link speed!\n",
+				    ctx->traffic_class);
+			return NULL;
+		}
+
+		duration = tx_time_get_frame_duration(link_speed, conf->frame_length);
 	}
 
 	if (!(BIT(ctx->frame_type) & TC_L3)) {
@@ -452,8 +458,6 @@ void *tc_tx_thread(void *data)
 		if (ret)
 			return NULL;
 	}
-
-	duration = tx_time_get_frame_duration(link_speed, conf->frame_length);
 
 	tc_initialize_frames(ctx, ctx->tx_frame_data, conf->num_frames_per_cycle, ctx->source,
 			     conf->l2_destination);
