@@ -599,6 +599,7 @@ int create_udp_socket(const char *udp_destination, const char *udp_source, const
 
 	ret = bind(socket_fd, (const struct sockaddr *)&source, socklen);
 	if (ret) {
+		ret = -errno;
 		perror("bind() failed");
 		goto err_bind;
 	}
@@ -606,6 +607,7 @@ int create_udp_socket(const char *udp_destination, const char *udp_source, const
 	ret = setsockopt(socket_fd, SOL_SOCKET, SO_PRIORITY, &socket_priority,
 			 sizeof(socket_priority));
 	if (ret) {
+		ret = -errno;
 		perror("setsockopt() failed");
 		goto err_prio;
 	}
