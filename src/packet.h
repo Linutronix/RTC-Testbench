@@ -53,7 +53,8 @@ void packet_free(struct packet_context *context);
 struct packet_send_request {
 	const char *traffic_class;
 	int socket_fd;
-	struct sockaddr_ll *destination;
+	struct sockaddr_storage *destination;
+	socklen_t dest_len;
 	unsigned char *frame_data;
 	size_t num_frames;
 	size_t frame_length;

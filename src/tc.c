@@ -266,15 +266,15 @@ static void tc_process_tx_completions(struct thread_context *ctx, int socket_fd)
 	packet_process_tx_completions(ctx->packet_context, &completion_req);
 }
 
-static int tc_send_messages(struct thread_context *ctx, int socket_fd,
-			    struct sockaddr_ll *destination, unsigned char *frame_data,
+static int tc_send_messages(struct thread_context *ctx, int socket_fd, unsigned char *frame_data,
 			    size_t num_frames, uint64_t duration)
 {
 	const struct traffic_class_config *conf = ctx->conf;
 	struct packet_send_request send_req = {
 		.traffic_class = ctx->traffic_class,
 		.socket_fd = socket_fd,
-		.destination = destination,
+		.destination = &ctx->destination,
+		.dest_len = ctx->dest_len,
 		.frame_data = frame_data,
 		.num_frames = num_frames,
 		.frame_length = conf->frame_length,
@@ -290,7 +290,7 @@ static int tc_send_messages(struct thread_context *ctx, int socket_fd,
 }
 
 static int tc_send_frames(struct thread_context *ctx, unsigned char *frame_data, size_t num_frames,
-			  int socket_fd, struct sockaddr_ll *destination, uint64_t duration)
+			  int socket_fd, uint64_t duration)
 {
 	const struct traffic_class_config *conf = ctx->conf;
 	int len, i;
@@ -300,7 +300,7 @@ static int tc_send_frames(struct thread_context *ctx, unsigned char *frame_data,
 				ctx->meta_data_offset);
 
 	/* Send it */
-	len = tc_send_messages(ctx, socket_fd, destination, frame_data, num_frames, duration);
+	len = tc_send_messages(ctx, socket_fd, frame_data, num_frames, duration);
 
 	for (i = 0; i < len; i++) {
 		uint64_t sequence_counter;
@@ -319,8 +319,7 @@ static int tc_send_frames(struct thread_context *ctx, unsigned char *frame_data,
 }
 
 static int tc_gen_and_send_frames(struct thread_context *ctx, int socket_fd,
-				  struct sockaddr_ll *destination, uint64_t sequence_counter_begin,
-				  uint64_t duration)
+				  uint64_t sequence_counter_begin, uint64_t duration)
 {
 	const struct traffic_class_config *conf = ctx->conf;
 	struct timespec tx_time = {};
@@ -354,8 +353,8 @@ static int tc_gen_and_send_frames(struct thread_context *ctx, int socket_fd,
 	}
 
 	/* Send it */
-	len = tc_send_messages(ctx, socket_fd, destination, ctx->tx_frame_data,
-			       conf->num_frames_per_cycle, duration);
+	len = tc_send_messages(ctx, socket_fd, ctx->tx_frame_data, conf->num_frames_per_cycle,
+			       duration);
 
 	if (len > 0)
 		stat_frames_sent_batch(ctx->frame_type, sequence_counter_begin, len);
@@ -397,6 +396,34 @@ static void tc_gen_and_send_xdp_frames(struct thread_context *ctx, struct xdp_so
 	xdp_gen_and_send_frames(xsk, &xdp);
 }
 
+/*
+ * Layer 2 traffic classes send their frames to the configured destination MAC address via the
+ * configured interface. Layer 3 traffic classes resolve their destination on socket creation.
+ */
+static int tc_init_l2_destination(struct thread_context *ctx)
+{
+	const struct traffic_class_config *conf = ctx->conf;
+	struct sockaddr_ll *destination;
+	unsigned int if_index;
+
+	if_index = if_nametoindex(conf->interface);
+	if (!if_index) {
+		log_message(LOG_LEVEL_ERROR, "%sTx: if_nametoindex() failed!\n",
+			    ctx->traffic_class);
+		return -EINVAL;
+	}
+
+	destination = (struct sockaddr_ll *)&ctx->destination;
+	memset(destination, '\0', sizeof(*destination));
+	destination->sll_family = PF_PACKET;
+	destination->sll_ifindex = if_index;
+	destination->sll_halen = ETH_ALEN;
+	memcpy(destination->sll_addr, conf->l2_destination, ETH_ALEN);
+	ctx->dest_len = sizeof(*destination);
+
+	return 0;
+}
+
 void *tc_tx_thread(void *data)
 {
 	struct thread_context *ctx = data;
@@ -405,10 +432,8 @@ void *tc_tx_thread(void *data)
 	struct security_context *security_context = ctx->tx_security_context;
 	unsigned char *received_frames = ctx->rx_frame_data;
 	const bool mirror_enabled = conf->rx_mirror_enabled;
-	struct sockaddr_ll destination;
 	uint64_t sequence_counter = 0;
 	struct timespec wakeup_time;
-	unsigned int if_index;
 	uint32_t link_speed;
 	int ret, socket_fd;
 	uint64_t duration;
@@ -422,18 +447,11 @@ void *tc_tx_thread(void *data)
 		return NULL;
 	}
 
-	if_index = if_nametoindex(conf->interface);
-	if (!if_index) {
-		log_message(LOG_LEVEL_ERROR, "%sTx: if_nametoindex() failed!\n",
-			    ctx->traffic_class);
-		return NULL;
+	if (!(BIT(ctx->frame_type) & TC_L3)) {
+		ret = tc_init_l2_destination(ctx);
+		if (ret)
+			return NULL;
 	}
-
-	memset(&destination, '\0', sizeof(destination));
-	destination.sll_family = PF_PACKET;
-	destination.sll_ifindex = if_index;
-	destination.sll_halen = ETH_ALEN;
-	memcpy(destination.sll_addr, conf->l2_destination, ETH_ALEN);
 
 	duration = tx_time_get_frame_duration(link_speed, conf->frame_length);
 
@@ -468,8 +486,7 @@ void *tc_tx_thread(void *data)
 		 */
 		if (!mirror_enabled) {
 			if (num_frames) {
-				tc_gen_and_send_frames(ctx, socket_fd, &destination,
-						       sequence_counter, duration);
+				tc_gen_and_send_frames(ctx, socket_fd, sequence_counter, duration);
 
 				sequence_counter += conf->num_frames_per_cycle;
 			}
@@ -481,8 +498,7 @@ void *tc_tx_thread(void *data)
 
 			/* Len should be a multiple of frame size */
 			num_frames = len / conf->frame_length;
-			tc_send_frames(ctx, received_frames, num_frames, socket_fd, &destination,
-				       duration);
+			tc_send_frames(ctx, received_frames, num_frames, socket_fd, duration);
 		}
 
 		tc_signal_next(ctx);

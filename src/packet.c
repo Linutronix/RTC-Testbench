@@ -200,7 +200,7 @@ int packet_send_messages(struct packet_context *context, struct packet_send_requ
 			msgs[i].msg_hdr.msg_iov = &iovecs[i];
 			msgs[i].msg_hdr.msg_iovlen = 1;
 			msgs[i].msg_hdr.msg_name = send_req->destination;
-			msgs[i].msg_hdr.msg_namelen = sizeof(*send_req->destination);
+			msgs[i].msg_hdr.msg_namelen = send_req->dest_len;
 
 			/* In case the user configured Tx Time or Tx HW timestamping, add cmsgs. */
 			if (send_req->tx_time_enabled || send_req->tx_hwtstamp_enabled) {
