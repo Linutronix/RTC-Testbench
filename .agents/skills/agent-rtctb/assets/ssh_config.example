@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (C) 2026 Intel Corporation
+# Authors:
+#   Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
+#
+# Example ~/.ssh/config entries for agent-rtctb target SUTs
+# (192.0.2.0/24 is the RFC 5737 documentation range; use your own addresses)
+Host sut-a sut-b
+    User agent-rtctb
+    IdentityFile ~/.ssh/id_ed25519_agent-rtctb
+    IdentitiesOnly yes
+    ForwardAgent no
+    BatchMode yes
+    ConnectTimeout 5
+
+Host sut-a
+    Hostname 192.0.2.10
+
+Host sut-b
+    Hostname 192.0.2.11
