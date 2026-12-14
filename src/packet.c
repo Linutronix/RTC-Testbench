@@ -261,9 +261,14 @@ int packet_send_messages(struct packet_context *context, struct packet_send_requ
 			len = sendmmsg(send_req->socket_fd, &msgs[inner_sent],
 				       to_be_sent - inner_sent, 0);
 			if (len == -1) {
+				int err = errno;
+
 				log_message(LOG_LEVEL_ERROR, "%sTx: sendmmsg() failed: %s\n",
-					    send_req->traffic_class, strerror(errno));
-				return -errno;
+					    send_req->traffic_class, strerror(err));
+
+				/* Account for the frames sent before the failure. */
+				sent += inner_sent;
+				return sent ? (int)sent : -err;
 			}
 
 			inner_sent += len;

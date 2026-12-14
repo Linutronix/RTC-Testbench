@@ -66,6 +66,7 @@ struct packet_send_request {
 	bool tx_hwtstamp_enabled;
 };
 
+/* Returns the number of frames sent, or a negative errno value if no frame was sent. */
 int packet_send_messages(struct packet_context *context, struct packet_send_request *send_req);
 
 struct packet_receive_request {
