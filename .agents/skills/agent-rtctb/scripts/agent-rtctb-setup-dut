@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+#
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (C) 2026 Intel Corporation
+# Authors:
+#   Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
+#
+# Remotely provisions one or more target DUTs over SSH using assets/dut/*.
+# Supports root@, passwordless sudo, and interactive sudo password prompts (via ssh -t).
+
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+DUT_ASSETS_DIR="${SCRIPT_DIR}/../assets/dut"
+
+AGENT_USER="agent-rtctb"
+PUBKEY_FILE="${HOME}/.ssh/id_ed25519_agent-rtctb.pub"
+RTPRIO="98"
+VERIFY_ALIAS=""
+TARGETS=()
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  agent-rtctb setup-dut [options] <admin_ssh_target1> [admin_ssh_target2 ...]
+
+Arguments:
+  <admin_ssh_target>      SSH login with root or sudo privileges (e.g., admin@192.0.2.10 or root@sut-a)
+
+Options:
+  --pubkey <file>         Public key to authorize on DUT (default: ~/.ssh/id_ed25519_agent-rtctb.pub)
+  --agent-user <name>     Dedicated DUT account to create/update (default: agent-rtctb)
+  --rtprio <1..99>        PAM SCHED_FIFO max priority (default: 98)
+  --verify-alias <alias>  Optional ~/.ssh/config host alias to smoke-test after provisioning
+USAGE
+  exit "${1:-1}"
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+  --help | -h) usage 0 ;;
+  --pubkey)
+    PUBKEY_FILE="$2"
+    shift 2
+    ;;
+  --agent-user)
+    AGENT_USER="$2"
+    shift 2
+    ;;
+  --rtprio)
+    RTPRIO="$2"
+    shift 2
+    ;;
+  --verify-alias)
+    VERIFY_ALIAS="$2"
+    shift 2
+    ;;
+  --)
+    shift
+    TARGETS+=("$@")
+    break
+    ;;
+  -*)
+    echo "ERROR: Unknown option '$1'" >&2
+    usage
+    ;;
+  *)
+    TARGETS+=("$1")
+    shift
+    ;;
+  esac
+done
+
+[[ ${#TARGETS[@]} -ge 1 ]] || usage
+
+if [[ ! -r $PUBKEY_FILE ]]; then
+  echo "ERROR: Public key '${PUBKEY_FILE}' not found. Generate one with:" >&2
+  echo "  ssh-keygen -t ed25519 -f ${PUBKEY_FILE%.pub} && ssh-add ${PUBKEY_FILE%.pub}" >&2
+  exit 1
+fi
+
+for asset in nic-guard.py 90-agent-rtctb.conf.in sudoers.agent-rtctb.in install-on-dut.sh; do
+  if [[ ! -r "${DUT_ASSETS_DIR}/${asset}" ]]; then
+    echo "ERROR: Missing DUT asset '${DUT_ASSETS_DIR}/${asset}'" >&2
+    exit 1
+  fi
+done
+
+STAGE_LOCAL="$(mktemp -d)"
+trap 'rm -rf "$STAGE_LOCAL"' EXIT
+cp "${DUT_ASSETS_DIR}/nic-guard.py" \
+  "${DUT_ASSETS_DIR}/90-agent-rtctb.conf.in" \
+  "${DUT_ASSETS_DIR}/sudoers.agent-rtctb.in" \
+  "${DUT_ASSETS_DIR}/install-on-dut.sh" \
+  "$STAGE_LOCAL/"
+cp "$PUBKEY_FILE" "${STAGE_LOCAL}/authorized_key.pub"
+
+SSH_TTY_ARGS=()
+if [[ -t 0 && -t 1 ]]; then
+  SSH_TTY_ARGS=(-t)
+fi
+
+for target in "${TARGETS[@]}"; do
+  echo "=== Provisioning DUT via '${target}' (agent_user=${AGENT_USER}, rtprio=${RTPRIO}) ==="
+  REMOTE_STAGE="/tmp/agent-rtctb-dut-setup-$$-${RANDOM}"
+
+  # Phase 1: Stream bundle over tar+ssh (works even on fresh DUTs without rsync installed)
+  tar -C "$STAGE_LOCAL" -czf - . | ssh -o LogLevel=ERROR "$target" \
+    "umask 077 && mkdir -p '${REMOTE_STAGE}' && tar -m -xzf - -C '${REMOTE_STAGE}'"
+
+  # Phase 2: Execute installer with TTY support so interactive sudo password prompts work cleanly
+  printf -v ESC_USER '%q' "$AGENT_USER"
+  printf -v ESC_PRIO '%q' "$RTPRIO"
+  ssh -o LogLevel=ERROR "${SSH_TTY_ARGS[@]}" "$target" \
+    "if [[ \"\$(id -u)\" -eq 0 ]]; then \
+       /bin/bash '${REMOTE_STAGE}/install-on-dut.sh' ${ESC_USER} ${ESC_PRIO} '${REMOTE_STAGE}/authorized_key.pub'; \
+     else \
+       sudo /bin/bash '${REMOTE_STAGE}/install-on-dut.sh' ${ESC_USER} ${ESC_PRIO} '${REMOTE_STAGE}/authorized_key.pub'; \
+     fi; \
+     rc=\$?; rm -rf '${REMOTE_STAGE}'; exit \$rc"
+done
+
+if [[ -n $VERIFY_ALIAS ]]; then
+  echo "=== Verifying passwordless agent login via '${VERIFY_ALIAS}' ==="
+  ssh -o LogLevel=ERROR -o BatchMode=yes -l "$AGENT_USER" "$VERIFY_ALIAS" \
+    'echo "OK: user=$(id -un) host=$(hostname) rtprio=$(ulimit -r) memlock=$(ulimit -l) guard=$(sudo -n which ip)"' </dev/null
+fi
