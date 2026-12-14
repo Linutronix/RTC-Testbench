@@ -1,0 +1,534 @@
+#!/usr/bin/env bash
+#
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (C) 2026 Intel Corporation
+# Authors:
+#   Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
+#
+# Remote harness for agentic coding workflows on RTC-Testbench: provision target DUTs,
+# sync and build the current worktree, collect RT/TSN sysinfo, reset NICs and run paired
+# reference/mirror experiments over SSH.
+# Host inventory is loaded from ${XDG_CONFIG_HOME:-~/.config}/agent-rtctb/config.env.
+#
+# Local results (sysinfo dumps, run logs) are written outside the repository to
+# ${AGENT_RTCTB_RESULTS:-${XDG_CACHE_HOME:-~/.cache}/agent-rtctb/results}/<wt>/.
+#
+# Remote layout per worktree:
+#   /home/<agent-rtctb-user>/worktrees/<wt>/RTC-Testbench/        <- repo root (working directory)
+#   /home/<agent-rtctb-user>/worktrees/<wt>/RTC-Testbench/src/    <- sources
+#   /home/<agent-rtctb-user>/worktrees/<wt>/RTC-Testbench/tests/  <- test suites (../../build/* works)
+#   /home/<agent-rtctb-user>/worktrees/<wt>/RTC-Testbench/build/  <- CMake build dir (sibling of src/)
+#   /home/<agent-rtctb-user>/worktrees/<wt>/runs/                 <- experiment logs outside repo tree
+
+set -euo pipefail
+
+CONFIG_FILE="${AGENT_RTCTB_CONFIG:-${XDG_CONFIG_HOME:-${HOME}/.config}/agent-rtctb/config.env}"
+if [[ -r $CONFIG_FILE ]]; then
+  # shellcheck source=/dev/null
+  source "$CONFIG_FILE"
+fi
+
+read -r -a ALLOWED_HOSTS <<<"${AGENT_RTCTB_HOSTS:-}"
+REMOTE_USER="${AGENT_RTCTB_USER:-agent-rtctb}"
+REMOTE_WORKTREES_DIR="${AGENT_RTCTB_REMOTE_WORKTREES:-/home/${REMOTE_USER}/worktrees}"
+DEFAULT_SLICE="${AGENT_RTCTB_SLICE:-}"
+LAB_NOTES="${AGENT_RTCTB_NOTES:-}"
+RESULTS_BASE="${AGENT_RTCTB_RESULTS:-${XDG_CACHE_HOME:-${HOME}/.cache}/agent-rtctb/results}"
+# Always connect as the provisioned account, whatever the SSH configuration says for the host.
+SSH=(ssh -o LogLevel=ERROR -l "$REMOTE_USER")
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+SKILL_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+SYSINFO_COLLECTOR="${AGENT_RTCTB_SYSINFO_COLLECTOR:-${SCRIPT_DIR}/collect-sysinfo.sh}"
+
+if REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+  WT_NAME="$(basename "$REPO_ROOT")"
+  WT_NAME="${WT_NAME//[^A-Za-z0-9._-]/_}"
+else
+  REPO_ROOT=""
+  WT_NAME="standalone"
+fi
+# Results never land inside the repository, so they cannot be committed by accident.
+RESULTS_ROOT="${RESULTS_BASE}/${WT_NAME}"
+
+require_git_repo() {
+  if [[ -z $REPO_ROOT ]]; then
+    echo "ERROR: Current directory ('$PWD') is not inside a Git repository or worktree." >&2
+    exit 1
+  fi
+  if [[ $REPO_ROOT == "$HOME" || $REPO_ROOT == "/" ]]; then
+    echo "ERROR: Refusing to operate with Git root set to '${REPO_ROOT}'." >&2
+    exit 1
+  fi
+}
+
+require_configured_hosts() {
+  if [[ ${#ALLOWED_HOSTS[@]} -eq 0 ]]; then
+    echo "ERROR: No target SUTs configured. Set AGENT_RTCTB_HOSTS in ${CONFIG_FILE}." >&2
+    exit 1
+  fi
+}
+
+REMOTE_BASE="${REMOTE_WORKTREES_DIR}/${WT_NAME}"
+REMOTE_REPO="${REMOTE_BASE}/RTC-Testbench"
+REMOTE_BUILD="${REMOTE_REPO}/build"
+REMOTE_PATH="${REMOTE_BUILD}:/usr/local/libexec/agent-rtctb-guard:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# Commands run in a login shell, whose profile resets PATH for root (dropping build/ and the NIC
+# guard). Set it again inside the command.
+REMOTE_PATH_EXPORT="export PATH='${REMOTE_PATH}'; "
+
+validate_host() {
+  require_configured_hosts
+  for h in "${ALLOWED_HOSTS[@]}"; do
+    [[ $1 == "$h" ]] && return 0
+  done
+  echo "ERROR: Unknown SUT '$1'. Allowed (${CONFIG_FILE}): ${ALLOWED_HOSTS[*]}" >&2
+  exit 1
+}
+
+# Create or refresh a symlink, but never replace a real file or directory.
+link_force() {
+  local src="$1" dst="$2"
+
+  if [[ -e $dst && ! -L $dst ]]; then
+    echo "ERROR: '${dst}' exists and is not a symlink; leaving it untouched." >&2
+    exit 1
+  fi
+  ln -sfn "$src" "$dst"
+  echo "Linked ${dst} -> ${src}"
+}
+
+usage() {
+  local hosts_hint="${ALLOWED_HOSTS[*]:-<none configured in ${CONFIG_FILE}>}"
+  cat <<USAGE
+Usage (configured SUTs: ${hosts_hint}):
+  agent-rtctb init [--link-skill <skills-dir>] [--link-bin <bin-dir>]
+  agent-rtctb list-hosts
+  agent-rtctb results-dir
+  agent-rtctb setup-dut [options] <admin@host1> [admin@host2 ...]
+  agent-rtctb sync <host1> [host2 ...]
+  agent-rtctb build [--no-ctest] <host1> [host2 ...] [-- <cmake-args...>]
+  agent-rtctb sysinfo <host1> [host2 ...]
+  agent-rtctb reset-nic <host1[,host2...]> <iface-or-bdf> [--mode soft|adapter|driver|module|pci] [--lock KEY|--no-lock]
+  agent-rtctb exec <host1[,host2...]> [--slice SLICE] [--timeout SEC] [--lock KEY] -- <cmd...>
+  agent-rtctb run-pair --ref-host <hA> --mirror-host <hB> [--slice SLICE] [--timeout SEC] [--lock KEY] --mirror "<cmd>" --ref "<cmd>"
+USAGE
+  exit "${1:-1}"
+}
+
+# "flock -E 75" reports a held lock with exit status 75, which would otherwise be a silent failure.
+lock_busy_hint() {
+  if [[ $1 -eq 75 && -n ${LOCK_WRAP:-} ]]; then
+    echo "ERROR: lock '${LOCK_KEY}' is held by another run on $2." >&2
+  fi
+  return 0
+}
+
+[[ $# -ge 1 ]] || usage
+SUBCMD="$1"
+shift
+
+case "$SUBCMD" in
+--help | -h | help)
+  usage 0
+  ;;
+
+setup-dut)
+  exec "${SCRIPT_DIR}/agent-rtctb-setup-dut" "$@"
+  ;;
+
+list-hosts)
+  require_configured_hosts
+  echo "Config file: ${CONFIG_FILE}"
+  echo "Allowed SUTs: ${ALLOWED_HOSTS[*]}"
+  echo "Remote user: ${REMOTE_USER}"
+  if [[ -n $DEFAULT_SLICE ]]; then
+    echo "Default slice: ${DEFAULT_SLICE}"
+  fi
+  if [[ -n $LAB_NOTES ]]; then
+    echo "Notes: ${LAB_NOTES}"
+  fi
+  ;;
+
+init)
+  LINK_SKILL=""
+  LINK_BIN=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --link-skill)
+      LINK_SKILL="${2:?--link-skill needs a directory}"
+      shift 2
+      ;;
+    --link-bin)
+      LINK_BIN="${2:?--link-bin needs a directory}"
+      shift 2
+      ;;
+    *) usage ;;
+    esac
+  done
+
+  mkdir -p "$(dirname "$CONFIG_FILE")" "$RESULTS_BASE"
+  if [[ -e $CONFIG_FILE ]]; then
+    echo "Kept existing config: ${CONFIG_FILE}"
+  else
+    cp "${SKILL_DIR}/assets/config.env.example" "$CONFIG_FILE"
+    echo "Created config: ${CONFIG_FILE} (set AGENT_RTCTB_HOSTS)"
+  fi
+  echo "Results directory: ${RESULTS_BASE}"
+  if [[ -n $LINK_SKILL ]]; then
+    mkdir -p "$LINK_SKILL"
+    link_force "$SKILL_DIR" "${LINK_SKILL}/agent-rtctb"
+  fi
+  if [[ -n $LINK_BIN ]]; then
+    mkdir -p "$LINK_BIN"
+    link_force "${SCRIPT_DIR}/agent-rtctb" "${LINK_BIN}/agent-rtctb"
+  fi
+  ;;
+
+results-dir)
+  mkdir -p "$RESULTS_ROOT"
+  echo "$RESULTS_ROOT"
+  ;;
+
+sync)
+  require_git_repo
+  [[ $# -ge 1 ]] || usage
+  for host in "$@"; do validate_host "$host"; done
+  PIDS=()
+  for host in "$@"; do
+    (
+      "${SSH[@]}" "$host" "mkdir -p '${REMOTE_BUILD}' '${REMOTE_BASE}/runs'" </dev/null
+
+      rsync -e "${SSH[*]}" -az --delete \
+        --exclude='/.git' \
+        --exclude='/.claude' \
+        --exclude='/.agents' \
+        --exclude='/build' \
+        --exclude='/build-*' \
+        "${REPO_ROOT}/" "${host}:${REMOTE_REPO}/"
+    ) &
+    PIDS+=("$!")
+  done
+  for pid in "${PIDS[@]}"; do wait "$pid"; done
+  echo "Synced '${WT_NAME}' (${REPO_ROOT}) -> $* (${REMOTE_REPO})"
+  ;;
+
+build)
+  require_git_repo
+  TARGETS=()
+  CMAKE_ARGS=()
+  RUN_CTEST=1
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --no-ctest)
+      RUN_CTEST=0
+      shift
+      ;;
+    --)
+      shift
+      CMAKE_ARGS=("$@")
+      break
+      ;;
+    *)
+      validate_host "$1"
+      TARGETS+=("$1")
+      shift
+      ;;
+    esac
+  done
+  [[ ${#TARGETS[@]} -ge 1 ]] || usage
+
+  PIDS=()
+  for host in "${TARGETS[@]}"; do
+    (
+      "${SSH[@]}" "$host" bash -s -- "${REMOTE_REPO}" "${RUN_CTEST}" ${CMAKE_ARGS[@]+"${CMAKE_ARGS[@]}"} <<'REMOTE_BUILD'
+          set -euo pipefail
+          REPO="$1"; RUN_CTEST="$2"; shift 2
+          EXTRA=("$@")
+          HAS_WT=0
+          for a in ${EXTRA[@]+"${EXTRA[@]}"}; do
+            [[ "$a" == -DWITH_TESTS=* ]] && HAS_WT=1
+          done
+          if [[ "$HAS_WT" -eq 0 ]]; then
+            if pkg-config --exists cmocka 2>/dev/null; then
+              EXTRA=("-DWITH_TESTS=ON" ${EXTRA[@]+"${EXTRA[@]}"})
+            else
+              echo "[$(hostname)] cmocka not installed -> configuring with -DWITH_TESTS=OFF"
+              EXTRA=("-DWITH_TESTS=OFF" ${EXTRA[@]+"${EXTRA[@]}"})
+            fi
+          fi
+
+          cmake -S "${REPO}" -B "${REPO}/build" -DCMAKE_BUILD_TYPE=Release "${EXTRA[@]}" </dev/null
+          cmake --build "${REPO}/build" --parallel </dev/null
+
+          if [[ "$RUN_CTEST" == "1" ]] && grep -q '^WITH_TESTS:BOOL=ON$' "${REPO}/build/CMakeCache.txt" 2>/dev/null; then
+            ctest --test-dir "${REPO}/build" --output-on-failure </dev/null
+          else
+            echo "[$(hostname)] Built ${REPO}/build/{reference,mirror} (remote ctest skipped)"
+          fi
+REMOTE_BUILD
+    ) &
+    PIDS+=("$!")
+  done
+  for pid in "${PIDS[@]}"; do wait "$pid"; done
+  echo "Build finished for '${WT_NAME}' on: ${TARGETS[*]}"
+  ;;
+
+sysinfo)
+  [[ $# -ge 1 ]] || usage
+  [[ -r $SYSINFO_COLLECTOR ]] || {
+    echo "ERROR: Missing ${SYSINFO_COLLECTOR}" >&2
+    exit 1
+  }
+  bash -n "$SYSINFO_COLLECTOR" || {
+    echo "ERROR: Local syntax check failed on ${SYSINFO_COLLECTOR}" >&2
+    exit 1
+  }
+  for host in "$@"; do validate_host "$host"; done
+
+  TS="$(date +%Y%m%d-%H%M%S)"
+  LOCAL_SYSINFO_BASE="${RESULTS_ROOT}/sysinfo-${TS}"
+  mkdir -p "${LOCAL_SYSINFO_BASE}"
+  PIDS=()
+  for host in "$@"; do
+    (
+      HOST_OUT="${LOCAL_SYSINFO_BASE}/${host}"
+      mkdir -p "${HOST_OUT}"
+      REMOTE_STAGE="/tmp/agent-rtctb-sysinfo-${TS}-$$"
+      REMOTE_SCRIPT="${REMOTE_STAGE}/collect-sysinfo.sh"
+      REMOTE_PREFIX="${REMOTE_STAGE}/sysinfo-${host}-${TS}"
+
+      "${SSH[@]}" "$host" "mkdir -p '${REMOTE_STAGE}'" </dev/null
+      rsync -e "${SSH[*]}" -az "${SYSINFO_COLLECTOR}" "${host}:${REMOTE_SCRIPT}"
+      "${SSH[@]}" "$host" "chmod 0755 '${REMOTE_SCRIPT}' && \
+          sudo systemd-run --unit='agent-rtctb-sysinfo-${TS}-$$' --collect --wait --pipe \
+            -p RuntimeMaxSec=240s /bin/bash '${REMOTE_SCRIPT}' '${REMOTE_STAGE}' '${REMOTE_PREFIX}' </dev/null && \
+          sudo chown -R \"\$(id -u):\$(id -g)\" '${REMOTE_STAGE}'" </dev/null
+
+      rsync -e "${SSH[*]}" -az --include='sysinfo-*.tar.*' --exclude='*' "${host}:${REMOTE_STAGE}/" "${HOST_OUT}/"
+      "${SSH[@]}" "$host" "sudo rm -rf '${REMOTE_STAGE}'" </dev/null || true
+
+      LOCAL_ARCHIVE=""
+      for candidate in "${HOST_OUT}/sysinfo-${host}-${TS}.tar."*; do
+        [[ -e $candidate ]] && {
+          LOCAL_ARCHIVE="$candidate"
+          break
+        }
+      done
+      [[ -n $LOCAL_ARCHIVE ]] || {
+        echo "ERROR: No archive retrieved from ${host}" >&2
+        exit 1
+      }
+      if [[ $LOCAL_ARCHIVE == *.tar.zst ]]; then
+        tar -C "${HOST_OUT}" -I zstd -xf "$LOCAL_ARCHIVE"
+      else
+        tar -C "${HOST_OUT}" -xzf "$LOCAL_ARCHIVE"
+      fi
+      echo "Collected sysinfo for '${host}' -> ${HOST_OUT}/extracted/00-SUMMARY.txt"
+    ) &
+    PIDS+=("$!")
+  done
+  for pid in "${PIDS[@]}"; do wait "$pid"; done
+  ;;
+
+reset-nic)
+  [[ $# -ge 2 ]] || usage
+  IFS=',' read -r -a TARGETS <<<"$1"
+  shift
+  for host in "${TARGETS[@]}"; do validate_host "$host"; done
+  NIC_TARGET="$1"
+  shift
+
+  MODE="soft"
+  LOCK_KEY="${NIC_TARGET//[^A-Za-z0-9._-]/_}"
+  USE_LOCK=1
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --mode)
+      MODE="$2"
+      shift 2
+      ;;
+    --lock)
+      LOCK_KEY="${2//[^A-Za-z0-9._-]/_}"
+      USE_LOCK=1
+      shift 2
+      ;;
+    --no-lock)
+      USE_LOCK=0
+      shift
+      ;;
+    *) usage ;;
+    esac
+  done
+  case "$MODE" in
+  soft | adapter | driver | module | pci) ;;
+  *)
+    echo "ERROR: Invalid --mode '$MODE' (expected: soft|adapter|driver|module|pci)" >&2
+    exit 1
+    ;;
+  esac
+
+  LOCK_WRAP=""
+  [[ $USE_LOCK -eq 1 ]] && LOCK_WRAP="flock -n -E 75 /run/lock/agent-rtctb-${LOCK_KEY}.lock "
+  printf -v ESC_NIC '%q' "$NIC_TARGET"
+  printf -v ESC_MODE '%q' "$MODE"
+  printf -v ESC_RESET_CMD '%q' "${LOCK_WRAP}/usr/local/libexec/agent-rtctb-guard/agent-rtctb-reset-nic ${ESC_NIC} ${ESC_MODE}"
+
+  for host in "${TARGETS[@]}"; do
+    rc=0
+    "${SSH[@]}" "$host" "sudo systemd-run --unit='agent-rtctb-reset-${LOCK_KEY}-$$' \
+        --collect --wait --pipe -p RuntimeMaxSec=60s \
+        /bin/bash -lc ${ESC_RESET_CMD}" </dev/null || rc=$?
+    lock_busy_hint "$rc" "$host"
+    [[ $rc -eq 0 ]] || exit "$rc"
+  done
+  ;;
+
+exec)
+  require_git_repo
+  [[ $# -ge 1 ]] || usage
+  IFS=',' read -r -a TARGETS <<<"$1"
+  shift
+  for host in "${TARGETS[@]}"; do validate_host "$host"; done
+
+  TIMEOUT_SECS=180
+  LOCK_KEY=""
+  SLICE="$DEFAULT_SLICE"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --slice)
+      SLICE="$2"
+      shift 2
+      ;;
+    --timeout)
+      TIMEOUT_SECS="$2"
+      shift 2
+      ;;
+    --lock)
+      LOCK_KEY="${2//[^A-Za-z0-9._-]/_}"
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *) break ;;
+    esac
+  done
+  [[ $# -ge 1 ]] || usage
+  SLICE_ARG=""
+  [[ -n $SLICE ]] && SLICE_ARG="--slice='${SLICE}'"
+  LOCK_WRAP=""
+  [[ -n $LOCK_KEY ]] && LOCK_WRAP="flock -n -E 75 /run/lock/agent-rtctb-${LOCK_KEY}.lock "
+  printf -v ESC_CMD '%q' "${REMOTE_PATH_EXPORT}${LOCK_WRAP}$*"
+
+  for host in "${TARGETS[@]}"; do
+    echo "=== [${host}] ==="
+    rc=0
+    "${SSH[@]}" "$host" "sudo systemd-run --unit='agent-rtctb-exec-${WT_NAME}-${LOCK_KEY:-nolock}-$$' ${SLICE_ARG} \
+        --collect --wait --pipe -p RuntimeMaxSec='${TIMEOUT_SECS}s' \
+        -E BUILD_DIR='${REMOTE_BUILD}' -E PATH='${REMOTE_PATH}' \
+        --working-directory='${REMOTE_REPO}' /bin/bash -lc ${ESC_CMD}" </dev/null || rc=$?
+    lock_busy_hint "$rc" "$host"
+    [[ $rc -eq 0 ]] || exit "$rc"
+  done
+  ;;
+
+run-pair)
+  require_git_repo
+  REF_HOST=""
+  MIRROR_HOST=""
+  TIMEOUT_SECS=180
+  LOCK_KEY="default"
+  MIRROR_CMD=""
+  REF_CMD=""
+  SLICE="$DEFAULT_SLICE"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --ref-host | --reference-host)
+      REF_HOST="$2"
+      shift 2
+      ;;
+    --mirror-host)
+      MIRROR_HOST="$2"
+      shift 2
+      ;;
+    --slice)
+      SLICE="$2"
+      shift 2
+      ;;
+    --timeout)
+      TIMEOUT_SECS="$2"
+      shift 2
+      ;;
+    --lock)
+      LOCK_KEY="${2//[^A-Za-z0-9._-]/_}"
+      shift 2
+      ;;
+    --mirror)
+      MIRROR_CMD="$2"
+      shift 2
+      ;;
+    --ref | --reference)
+      REF_CMD="$2"
+      shift 2
+      ;;
+    *) usage ;;
+    esac
+  done
+  [[ -n $REF_HOST && -n $MIRROR_HOST && -n $MIRROR_CMD && -n $REF_CMD ]] || usage
+  validate_host "$REF_HOST"
+  validate_host "$MIRROR_HOST"
+
+  SLICE_ARG=""
+  [[ -n $SLICE ]] && SLICE_ARG="--slice='${SLICE}'"
+  RUN_ID="$(date +%Y%m%d-%H%M%S)-${REF_HOST}-to-${MIRROR_HOST}-${LOCK_KEY}"
+  MIRROR_UNIT="agent-rtctb-mirror-${WT_NAME}-${RUN_ID}"
+  REF_UNIT="agent-rtctb-ref-${WT_NAME}-${RUN_ID}"
+  REMOTE_MIRROR_RUN="${REMOTE_BASE}/runs/${RUN_ID}/mirror"
+  REMOTE_REF_RUN="${REMOTE_BASE}/runs/${RUN_ID}/ref"
+  LOCAL_OUT="${RESULTS_ROOT}/${RUN_ID}"
+  mkdir -p "${LOCAL_OUT}/ref-${REF_HOST}" "${LOCAL_OUT}/mirror-${MIRROR_HOST}"
+
+  "${SSH[@]}" "$MIRROR_HOST" "mkdir -p '${REMOTE_MIRROR_RUN}'" </dev/null
+  "${SSH[@]}" "$REF_HOST" "mkdir -p '${REMOTE_REF_RUN}'" </dev/null
+
+  cleanup() {
+    "${SSH[@]}" "$MIRROR_HOST" "sudo systemctl stop '${MIRROR_UNIT}.service' 2>/dev/null || true" </dev/null || true
+    "${SSH[@]}" "$REF_HOST" "sudo systemctl stop '${REF_UNIT}.service' 2>/dev/null || true" </dev/null || true
+    rsync -e "${SSH[*]}" -az "${REF_HOST}:${REMOTE_REF_RUN}/" "${LOCAL_OUT}/ref-${REF_HOST}/" 2>/dev/null || true
+    rsync -e "${SSH[*]}" -az "${MIRROR_HOST}:${REMOTE_MIRROR_RUN}/" "${LOCAL_OUT}/mirror-${MIRROR_HOST}/" 2>/dev/null || true
+    echo "Results collected in ${LOCAL_OUT}"
+  }
+  trap cleanup EXIT INT TERM
+
+  printf -v ESC_MIRROR '%q' "${REMOTE_PATH_EXPORT}${MIRROR_CMD}"
+  # pipefail: the exit status must be the reference's, not tee's.
+  printf -v ESC_REF '%q' "${REMOTE_PATH_EXPORT}set -o pipefail; { ${REF_CMD}; } 2>&1 | tee '${REMOTE_REF_RUN}/reference.log'"
+
+  "${SSH[@]}" "$MIRROR_HOST" "sudo systemd-run --unit='${MIRROR_UNIT}' ${SLICE_ARG} --collect \
+      -p RuntimeMaxSec='${TIMEOUT_SECS}s' \
+      -p StandardOutput='file:${REMOTE_MIRROR_RUN}/mirror.log' \
+      -p StandardError='file:${REMOTE_MIRROR_RUN}/mirror.err' \
+      -E RUN_DIR='${REMOTE_MIRROR_RUN}' \
+      -E BUILD_DIR='${REMOTE_BUILD}' \
+      -E PATH='${REMOTE_PATH}' \
+      --working-directory='${REMOTE_REPO}' \
+      /bin/bash -lc ${ESC_MIRROR}" </dev/null
+
+  sleep 2
+
+  "${SSH[@]}" "$REF_HOST" "sudo systemd-run --unit='${REF_UNIT}' ${SLICE_ARG} --collect --wait --pipe \
+      -p RuntimeMaxSec='${TIMEOUT_SECS}s' \
+      -E RUN_DIR='${REMOTE_REF_RUN}' \
+      -E BUILD_DIR='${REMOTE_BUILD}' \
+      -E PATH='${REMOTE_PATH}' \
+      --working-directory='${REMOTE_REPO}' \
+      /bin/bash -lc ${ESC_REF}" </dev/null
+  ;;
+
+*)
+  usage
+  ;;
+esac
