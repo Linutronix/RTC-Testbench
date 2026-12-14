@@ -128,11 +128,11 @@ steering) or modern `AF_XDP` (eBPF/XDP steering) sockets, selected per class by 
     `tx_thread`/`rx_thread` pair chosen by `<Class>SocketType`.
   - `enum tc_tx_model` — `TC_TX_CYCLIC` (TSN, RTC), `TC_TX_BURST` (RTA, DCP, LLDP, UDP — driven by
     `BurstPeriodNS` via a Tx-gen thread), `TC_TX_STANDALONE` (GenericL2, own `clock_nanosleep()`).
-- **`src/*_thread.c`** — one file per traffic class (`tsn`, `rtc`, `rta`, `dcp`, `lldp`, `layer2`).
-  These are small registration shims: set `conf`/`frame_type`/`frame_id`, allocate and populate
-  `ctx->desc`, then call `tc_threads_create()`. Frame layout callbacks live here.
-  **`src/udp_thread.c` is the exception** — UDP uses ordinary L3 sockets and carries its own
-  `udp_tx_thread_routine()` / `udp_rx_thread_routine()` and its own create/free path.
+- **`src/*_thread.c`** — one file per traffic class (`tsn`, `rtc`, `rta`, `dcp`, `lldp`, `udp`,
+  `layer2`). These are small registration shims: set `conf`/`frame_type`/`frame_id`, allocate and
+  populate `ctx->desc`, then call `tc_threads_create()`. Frame layout callbacks live here. UDP uses
+  ordinary L3 sockets: its `create_socket()` callback resolves the destination address into
+  `ctx->destination`, whereas the Tx thread sets up a `sockaddr_ll` there for the L2 classes.
 - **`src/thread.h`** — the central `struct thread_context`: socket fd, XDP socket, frame buffers,
   mirror ring buffer, Tx/Rx security contexts, workload config, `conf`/`desc` pointers, and the
   `next` pointer to the following class. `enum pn_thread_type` (TSN_HIGH, TSN_LOW, RTC, RTA, DCP,

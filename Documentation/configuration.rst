@@ -424,6 +424,10 @@ Example:
 The configured socket priorities have to match ``UdpHighSocketPriority`` and
 ``UdpLowSocketPriority`` in the yaml files.
 
+The UDP packets are routed by the kernel according to ``UdpHighDestination`` and
+``UdpLowDestination``. Nevertheless, ``UdpHighInterface`` and ``UdpLowInterface`` have to name an
+existing network interface, e.g., the VLAN interface used for the UDP communication.
+
 .. Note:: In case the UDP communication does not work check the VLAN interface configurations. In
           case it is still not working check whether the system uses a firewall which filters UDP
           communication on the configured ports.

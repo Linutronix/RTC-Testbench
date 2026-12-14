@@ -4,18 +4,10 @@
  * Author Kurt Kanzenbach <kurt@linutronix.de>
  */
 
-#include <pthread.h>
-#include <signal.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-
-#include <arpa/inet.h>
-
-#include <linux/if_ether.h>
-#include <linux/if_link.h>
-#include <linux/if_vlan.h>
 
 #include "config.h"
 #include "log.h"
@@ -27,10 +19,15 @@
 #include "udp_thread.h"
 #include "utils.h"
 
-static void udp_initialize_frame(struct thread_context *thread_context, unsigned char *frame_data)
+static void udp_initialize_frame(struct thread_context *thread_context, unsigned char *frame_data,
+				 size_t frame_length, const unsigned char __unused *source,
+				 const unsigned char __unused *destination)
 {
 	const struct traffic_class_config *udp_config = thread_context->conf;
 	struct reference_meta_data *meta;
+
+	/* Initialize to zero */
+	memset(frame_data, '\0', frame_length);
 
 	/*
 	 * UdpFrame:
@@ -41,343 +38,118 @@ static void udp_initialize_frame(struct thread_context *thread_context, unsigned
 
 	/* Payload: SequenceCounter + Data */
 	meta = (struct reference_meta_data *)frame_data;
-	memset(meta, '\0', sizeof(*meta));
 	memcpy(frame_data + sizeof(*meta), udp_config->payload_pattern,
 	       udp_config->payload_pattern_length);
 
 	/* Padding: '\0' */
 }
 
-static void udp_send_frame(struct thread_context *thread_context, const unsigned char *frame_data,
-			   size_t frame_length, size_t num_frames_per_cycle)
-{
-	struct reference_meta_data *meta;
-	struct timespec tx_time = {};
-	uint64_t sequence_counter;
-	ssize_t ret = -1;
-
-	app_clock_get(&tx_time);
-
-	/* Fetch meta data */
-	meta = (struct reference_meta_data *)frame_data;
-	sequence_counter = meta_data_to_sequence_counter(meta, num_frames_per_cycle);
-
-	tx_timestamp_to_meta_data(meta, ts_to_ns(&tx_time));
-
-	/* Send it */
-	ret = sendto(thread_context->socket_fd, frame_data, frame_length, 0,
-		     (const struct sockaddr *)&thread_context->destination,
-		     thread_context->dest_len);
-
-	if (ret < 0) {
-		log_message(LOG_LEVEL_ERROR, "%sTx: send() for %" PRIu64 " failed: %s\n",
-			    thread_context->traffic_class, sequence_counter, strerror(errno));
-		return;
-	}
-
-	stat_frame_sent(thread_context->frame_type, sequence_counter);
-}
-
-static void udp_gen_and_send_frame(struct thread_context *thread_context, unsigned char *frame_data,
-				   size_t frame_length, size_t num_frames_per_cycle,
-				   uint64_t sequence_counter)
-{
-	struct reference_meta_data *meta;
-	struct timespec tx_time = {};
-	ssize_t ret = -1;
-
-	app_clock_get(&tx_time);
-
-	/* Adjust meta data */
-	meta = (struct reference_meta_data *)frame_data;
-	sequence_counter_to_meta_data(meta, sequence_counter, num_frames_per_cycle);
-
-	tx_timestamp_to_meta_data(meta, ts_to_ns(&tx_time));
-
-	/* Send it */
-	ret = sendto(thread_context->socket_fd, frame_data, frame_length, 0,
-		     (const struct sockaddr *)&thread_context->destination,
-		     thread_context->dest_len);
-	if (ret < 0) {
-		log_message(LOG_LEVEL_ERROR, "%sTx: send() for %" PRIu64 " failed: %s\n",
-			    thread_context->traffic_class, sequence_counter, strerror(errno));
-		return;
-	}
-
-	stat_frame_sent(thread_context->frame_type, sequence_counter);
-}
-
-static void *udp_tx_thread_routine(void *data)
-{
-	struct thread_context *thread_context = data;
-	const struct traffic_class_config *udp_config = thread_context->conf;
-	size_t received_frames_length = MAX_FRAME_SIZE * udp_config->num_frames_per_cycle;
-	unsigned char *received_frames = thread_context->rx_frame_data;
-	const bool mirror_enabled = udp_config->rx_mirror_enabled;
-	uint64_t sequence_counter = 0;
-	unsigned char *frame;
-
-	frame = thread_context->tx_frame_data;
-
-	udp_initialize_frame(thread_context, frame);
-
-	while (!thread_context->stop) {
-		size_t num_frames, i;
-		int ret;
-
-		ret = tc_wait_for_tx_burst(thread_context, &num_frames);
-
-		/* In case of shutdown a signal may be missing. */
-		if (ret == ETIMEDOUT)
-			continue;
-
-		/*
-		 * Send UdpFrames, two possibilites:
-		 *  a) Generate it, or
-		 *  b) Use received ones if mirror enabled
-		 */
-		if (!mirror_enabled) {
-			/* Send UdpFrames */
-			for (i = 0; i < num_frames; ++i)
-				udp_gen_and_send_frame(
-					thread_context, frame, udp_config->frame_length,
-					udp_config->num_frames_per_cycle, sequence_counter++);
-		} else {
-			size_t len;
-
-			ring_buffer_fetch(thread_context->mirror_buffer, received_frames,
-					  received_frames_length, &len);
-
-			/* Len should be a multiple of frame size */
-			for (i = 0; i < len / udp_config->frame_length; ++i)
-				udp_send_frame(thread_context,
-					       received_frames + i * udp_config->frame_length,
-					       udp_config->frame_length,
-					       udp_config->num_frames_per_cycle);
-		}
-
-		tc_signal_next(thread_context);
-
-		if (thread_context->is_last)
-			stat_update();
-	}
-
-	return NULL;
-}
-
-static void *udp_rx_thread_routine(void *data)
+static int udp_rx_frame(void *data, unsigned char *frame_data, size_t len)
 {
 	struct thread_context *thread_context = data;
 	const struct traffic_class_config *udp_config = thread_context->conf;
 	const unsigned char *expected_pattern = (const unsigned char *)udp_config->payload_pattern;
 	const size_t expected_pattern_length = udp_config->payload_pattern_length;
-	const uint64_t cycle_time_ns = app_config.application_base_cycle_time_ns;
 	const size_t num_frames_per_cycle = udp_config->num_frames_per_cycle;
 	const bool mirror_enabled = udp_config->rx_mirror_enabled;
 	const bool ignore_rx_errors = udp_config->ignore_rx_errors;
-	const ssize_t frame_length = udp_config->frame_length;
-	unsigned char frame[MAX_FRAME_SIZE];
-	uint64_t sequence_counter = 0;
-	struct timespec wakeup_time;
+	const size_t frame_length = udp_config->frame_length;
+	bool out_of_order, payload_mismatch, frame_id_mismatch;
+	struct reference_meta_data *meta;
+	uint64_t sequence_counter;
 	uint64_t tx_timestamp;
-	int socket_fd, ret;
 
-	socket_fd = thread_context->socket_fd;
-
-	ret = get_thread_start_time(app_config.application_rx_base_offset_ns, &wakeup_time);
-	if (ret) {
-		log_message(LOG_LEVEL_ERROR, "%sRx: Failed to calculate thread start time: %s!\n",
-			    thread_context->traffic_class, strerror(errno));
-		return NULL;
+	/* Process received frame. */
+	if (len != frame_length) {
+		log_message(LOG_LEVEL_WARNING, "%sRx: Frame with wrong length received!\n",
+			    thread_context->traffic_class);
+		return -EINVAL;
 	}
 
-	while (!thread_context->stop) {
-		/* Wait until next period. */
-		ret = tc_sleep_until(thread_context, &wakeup_time, cycle_time_ns);
-		if (ret)
-			return NULL;
+	/* Check cycle counter and payload. UDP frames carry no headers. */
+	meta = (struct reference_meta_data *)frame_data;
+	sequence_counter = meta_data_to_sequence_counter(meta, num_frames_per_cycle);
 
-		/* Receive Udp packets. */
-		while (true) {
-			bool out_of_order, payload_mismatch, frame_id_mismatch;
-			struct reference_meta_data *meta;
-			uint64_t rx_sequence_counter;
-			ssize_t len;
+	tx_timestamp = meta_data_to_tx_timestamp(meta);
+	set_mirror_tx_timestamp_est(meta);
 
-			len = recv(socket_fd, frame, sizeof(frame), 0);
-			if (len == -1 && errno != EAGAIN && errno != EWOULDBLOCK) {
-				log_message(LOG_LEVEL_ERROR, "%sRx: recv() failed: %s\n",
-					    thread_context->traffic_class, strerror(errno));
-				break;
-			}
-			if (len == 0)
-				continue;
+	out_of_order = sequence_counter != thread_context->rx_sequence_counter;
+	payload_mismatch =
+		memcmp(frame_data + sizeof(*meta), expected_pattern, expected_pattern_length);
+	frame_id_mismatch = false;
 
-			/* No more frames. Come back within next period. */
-			if (len == -1 && (errno == EAGAIN || errno == EWOULDBLOCK))
-				break;
+	stat_frame_received(thread_context->frame_type, sequence_counter, out_of_order,
+			    payload_mismatch, frame_id_mismatch, tx_timestamp, 0, 0);
 
-			/* Process received packet. */
-			if (len != frame_length) {
-				log_message(LOG_LEVEL_WARNING,
-					    "%sRx: Frame with wrong length received!\n",
-					    thread_context->traffic_class);
-				continue;
-			}
-
-			/*
-			 * Check cycle counter and payload. The ether type is checked by the
-			 * attached BPF filter.
-			 */
-			meta = (struct reference_meta_data *)frame;
-			rx_sequence_counter =
-				meta_data_to_sequence_counter(meta, num_frames_per_cycle);
-
-			tx_timestamp = meta_data_to_tx_timestamp(meta);
-			set_mirror_tx_timestamp_est(meta);
-
-			out_of_order = sequence_counter != rx_sequence_counter;
-			payload_mismatch = memcmp(frame + sizeof(struct reference_meta_data),
-						  expected_pattern, expected_pattern_length);
-			frame_id_mismatch = false;
-
-			stat_frame_received(thread_context->frame_type, rx_sequence_counter,
-					    out_of_order, payload_mismatch, frame_id_mismatch,
-					    tx_timestamp, 0, 0);
-
-			if (out_of_order) {
-				if (!ignore_rx_errors)
-					log_message(LOG_LEVEL_WARNING,
-						    "%sRx: frame[%" PRIu64
-						    "] SequenceCounter mismatch: %" PRIu64 "!\n",
-						    thread_context->traffic_class,
-						    rx_sequence_counter, sequence_counter);
-				sequence_counter++;
-			}
-
-			sequence_counter++;
-
-			if (payload_mismatch)
-				log_message(LOG_LEVEL_WARNING,
-					    "%sRx: frame[%" PRIu64 "] Payload Pattern mismatch!\n",
-					    thread_context->traffic_class, rx_sequence_counter);
-
-			/* If mirror enabled, assemble and store the frame for Tx later. */
-			if (!mirror_enabled)
-				continue;
-
-			/* Store the new frame. */
-			ring_buffer_add(thread_context->mirror_buffer, frame, len);
-		}
+	if (out_of_order) {
+		if (!ignore_rx_errors)
+			log_message(LOG_LEVEL_WARNING,
+				    "%sRx: frame[%" PRIu64 "] SequenceCounter mismatch: %" PRIu64
+				    "!\n",
+				    thread_context->traffic_class, sequence_counter,
+				    thread_context->rx_sequence_counter);
+		thread_context->rx_sequence_counter++;
 	}
 
-	return NULL;
-}
+	if (payload_mismatch)
+		log_message(LOG_LEVEL_WARNING,
+			    "%sRx: frame[%" PRIu64 "] Payload Pattern mismatch!\n",
+			    thread_context->traffic_class, sequence_counter);
 
-static int udp_threads_create(struct thread_context *thread_context)
-{
-	const struct traffic_class_config *udp_config = thread_context->conf;
-	int ret;
+	thread_context->rx_sequence_counter++;
 
-	if (!config_is_tc_active(thread_context->frame_type)) {
-		ret = 0;
-		goto out;
-	}
+	/* If mirror enabled, store the frame for Tx later. */
+	if (!mirror_enabled)
+		return 0;
 
-	thread_context->socket_fd =
-		create_udp_socket(udp_config->l3_destination, udp_config->l3_source,
-				  udp_config->l3_port, udp_config->socket_priority,
-				  &thread_context->destination, &thread_context->dest_len);
-	if (thread_context->socket_fd < 0) {
-		fprintf(stderr, "Failed to create UdpSocket!\n");
-		ret = -errno;
-		goto err;
-	}
-
-	init_mutex(&thread_context->data_mutex);
-	init_condition_variable(&thread_context->data_cond_var);
-
-	thread_context->tx_frame_data = calloc(1, MAX_FRAME_SIZE);
-	if (!thread_context->tx_frame_data) {
-		fprintf(stderr, "Failed to allocate UdpTxFrameData!\n");
-		ret = -ENOMEM;
-		goto err_tx;
-	}
-
-	thread_context->rx_frame_data = calloc(udp_config->num_frames_per_cycle, MAX_FRAME_SIZE);
-	if (!thread_context->rx_frame_data) {
-		fprintf(stderr, "Failed to allocate UdpRxFrameData!\n");
-		ret = -ENOMEM;
-		goto err_rx;
-	}
-
-	if (udp_config->rx_mirror_enabled) {
-		/* Per period the expectation is: UdpNumFramesPerCycle * MAX_FRAME */
-		thread_context->mirror_buffer =
-			ring_buffer_allocate(MAX_FRAME_SIZE * udp_config->num_frames_per_cycle);
-		if (!thread_context->mirror_buffer) {
-			fprintf(stderr, "Failed to allocate Udp Mirror RingBuffer!\n");
-			ret = -ENOMEM;
-			goto err_buffer;
-		}
-	}
-
-	ret = create_rt_thread(&thread_context->tx_task_id, udp_config->tx_thread_priority,
-			       udp_config->tx_thread_cpu, udp_tx_thread_routine, thread_context,
-			       "%sTxThread", thread_context->traffic_class);
-	if (ret) {
-		fprintf(stderr, "Failed to create Udp Tx Thread!\n");
-		goto err_thread;
-	}
-
-	if (!udp_config->rx_mirror_enabled) {
-		ret = create_rt_thread(&thread_context->tx_gen_task_id,
-				       udp_config->tx_thread_priority, udp_config->tx_thread_cpu,
-				       tc_tx_gen_thread, thread_context, "%sTxGenThread",
-				       thread_context->traffic_class);
-		if (ret) {
-			fprintf(stderr, "Failed to create Udp TxGen Thread!\n");
-			goto err_thread_txgen;
-		}
-	}
-
-	ret = create_rt_thread(&thread_context->rx_task_id, udp_config->rx_thread_priority,
-			       udp_config->rx_thread_cpu, udp_rx_thread_routine, thread_context,
-			       "%sRxThread", thread_context->traffic_class);
-	if (ret) {
-		fprintf(stderr, "Failed to create Udp Rx Thread!\n");
-		goto err_thread_rx;
-	}
+	ring_buffer_add(thread_context->mirror_buffer, frame_data, len);
 
 	return 0;
+}
 
-err_thread_rx:
-	thread_context->stop = 1;
-	if (thread_context->tx_gen_task_id)
-		pthread_join(thread_context->tx_gen_task_id, NULL);
-err_thread_txgen:
-	thread_context->stop = 1;
-	pthread_join(thread_context->tx_task_id, NULL);
-err_thread:
-	ring_buffer_free(thread_context->mirror_buffer);
-err_buffer:
-	free(thread_context->rx_frame_data);
-err_rx:
-	free(thread_context->tx_frame_data);
-err_tx:
-	close(thread_context->socket_fd);
-err:
-out:
+static int udp_create_socket(struct thread_context *ctx)
+{
+	const struct traffic_class_config *conf = ctx->conf;
+
+	return create_udp_socket(conf->l3_destination, conf->l3_source, conf->l3_port,
+				 conf->socket_priority, &ctx->destination, &ctx->dest_len);
+}
+
+static int udp_threads_create(struct thread_context *ctx, enum stat_frame_type frame_type)
+{
+	int ret;
+
+	if (!config_is_tc_active(frame_type))
+		return 0;
+
+	ctx->conf = &app_config.classes[frame_type];
+	ctx->frame_type = frame_type;
+	ctx->traffic_class = stat_frame_type_to_string(frame_type);
+	ctx->frame_id = 0;
+
+	ctx->desc = calloc(1, sizeof(*ctx->desc));
+	if (!ctx->desc) {
+		fprintf(stderr, "Failed to allocate %s TC description!\n", ctx->traffic_class);
+		return -ENOMEM;
+	}
+
+	ctx->desc->tx_model = TC_TX_BURST;
+	ctx->desc->ops.initialize_frame = udp_initialize_frame;
+	ctx->desc->ops.receive_frame = udp_rx_frame;
+	ctx->desc->ops.create_socket = udp_create_socket;
+	ctx->desc->ops.tx_thread = tc_tx_thread;
+	ctx->desc->ops.rx_thread = tc_rx_thread;
+
+	ret = tc_threads_create(ctx);
+	if (ret)
+		free(ctx->desc);
+
 	return ret;
 }
 
-int udp_low_threads_create(struct thread_context *udp_thread_context)
+int udp_low_threads_create(struct thread_context *thread_context)
 {
-	udp_thread_context->conf = &app_config.classes[UDP_LOW_FRAME_TYPE];
-	udp_thread_context->frame_type = UDP_LOW_FRAME_TYPE;
-	udp_thread_context->traffic_class = stat_frame_type_to_string(UDP_LOW_FRAME_TYPE);
-
-	return udp_threads_create(udp_thread_context);
+	return udp_threads_create(thread_context, UDP_LOW_FRAME_TYPE);
 }
 
 void udp_low_threads_free(struct thread_context *thread_context)
@@ -390,13 +162,9 @@ void udp_low_threads_wait_for_finish(struct thread_context *thread_context)
 	tc_threads_wait_for_finish(thread_context);
 }
 
-int udp_high_threads_create(struct thread_context *udp_thread_context)
+int udp_high_threads_create(struct thread_context *thread_context)
 {
-	udp_thread_context->conf = &app_config.classes[UDP_HIGH_FRAME_TYPE];
-	udp_thread_context->frame_type = UDP_HIGH_FRAME_TYPE;
-	udp_thread_context->traffic_class = stat_frame_type_to_string(UDP_HIGH_FRAME_TYPE);
-
-	return udp_threads_create(udp_thread_context);
+	return udp_threads_create(thread_context, UDP_HIGH_FRAME_TYPE);
 }
 
 void udp_high_threads_free(struct thread_context *thread_context)
