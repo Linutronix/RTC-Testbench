@@ -81,6 +81,11 @@ Welcome to Linux RealTime Communication Testbench's documentation!
 .. toctree::
    :maxdepth: 2
 
+   agentic_coding.rst
+
+.. toctree::
+   :maxdepth: 2
+
    workload.rst
 
 .. toctree::
