@@ -74,8 +74,7 @@ Possible parameters include:
 
    * - ApplicationRxTriggeredTx (Boolean)
      - Mirror only: trigger Tx threads after Rx threads and any enabled Rx workload finish.
-       When enabled, ``ApplicationTxBaseOffsetNS`` does not schedule Tx threads. Not supported
-       in combination with UDP traffic classes.
+       When enabled, ``ApplicationTxBaseOffsetNS`` does not schedule Tx threads.
 
    * - ApplicationXdpProgram (String)
      - Application specific XDP program (eBPF object file), e.g., ``xdp_kern_profinet_vid100.o``.
@@ -423,6 +422,10 @@ Example:
 
 The configured socket priorities have to match ``UdpHighSocketPriority`` and
 ``UdpLowSocketPriority`` in the yaml files.
+
+The UDP packets are routed by the kernel according to ``UdpHighDestination`` and
+``UdpLowDestination``. Nevertheless, ``UdpHighInterface`` and ``UdpLowInterface`` have to name an
+existing network interface, e.g., the VLAN interface used for the UDP communication.
 
 .. Note:: In case the UDP communication does not work check the VLAN interface configurations. In
           case it is still not working check whether the system uses a firewall which filters UDP

@@ -88,6 +88,9 @@
 <li class="toctree-l1"><a class="reference internal" href="test.html">Test runs</a></li>
 </ul>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="agentic_coding.html">Agentic Coding</a></li>
+</ul>
+<ul>
 <li class="toctree-l1"><a class="reference internal" href="workload.html">Real Time Compute Workloads</a></li>
 </ul>
 <ul>
@@ -189,8 +192,7 @@ per burst period.</p></td>
 </tr>
 <tr class="row-odd"><td><p>ApplicationRxTriggeredTx (Boolean)</p></td>
 <td><p>Mirror only: trigger Tx threads after Rx threads and any enabled Rx workload finish.
-When enabled, <code class="docutils literal notranslate"><span class="pre">ApplicationTxBaseOffsetNS</span></code> does not schedule Tx threads. Not supported
-in combination with UDP traffic classes.</p></td>
+When enabled, <code class="docutils literal notranslate"><span class="pre">ApplicationTxBaseOffsetNS</span></code> does not schedule Tx threads.</p></td>
 </tr>
 <tr class="row-even"><td><p>ApplicationXdpProgram (String)</p></td>
 <td><p>Application specific XDP program (eBPF object file), e.g., <code class="docutils literal notranslate"><span class="pre">xdp_kern_profinet_vid100.o</span></code>.
@@ -546,6 +548,9 @@ mapping between socket priority and PCP values is configurable.</p>
 </div>
 <p>The configured socket priorities have to match <code class="docutils literal notranslate"><span class="pre">UdpHighSocketPriority</span></code> and
 <code class="docutils literal notranslate"><span class="pre">UdpLowSocketPriority</span></code> in the yaml files.</p>
+<p>The UDP packets are routed by the kernel according to <code class="docutils literal notranslate"><span class="pre">UdpHighDestination</span></code> and
+<code class="docutils literal notranslate"><span class="pre">UdpLowDestination</span></code>. Nevertheless, <code class="docutils literal notranslate"><span class="pre">UdpHighInterface</span></code> and <code class="docutils literal notranslate"><span class="pre">UdpLowInterface</span></code> have to name an
+existing network interface, e.g., the VLAN interface used for the UDP communication.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p>In case the UDP communication does not work check the VLAN interface configurations. In

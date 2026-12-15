@@ -1,0 +1,507 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agentic Coding &mdash; Linux RealTime Communication Testbench v5.5 documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="_static/custom.css?v=402af3af" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=a54d08a5"></script>
+      <script src="_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Real Time Compute Workloads" href="workload.html" />
+    <link rel="prev" title="Test runs" href="test.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            Linux RealTime Communication Testbench
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+<li class="toctree-l1"><a class="reference internal" href="introduction.html">Introduction</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="quickstart.html">Quick Start Guide</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="contribution.html">Contribution</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="build.html">Build</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="usage.html">Usage</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="configuration.html">Configuration</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="napictl.html">NAPI Configuration (napictl)</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="statistics.html">Statistics</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="processing_latency.html">Processing Latency</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="mqtt.html">MQTT and Grafana Integration</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="histogram.html">Histograms</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="test.html">Test runs</a></li>
+</ul>
+<ul class="current">
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Agentic Coding</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#security-considerations">Security considerations</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#prerequisites">Prerequisites</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#workstation-setup">Workstation setup</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#results">Results</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#making-the-skill-visible-to-an-agent">Making the skill visible to an agent</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#target-provisioning">Target provisioning</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#nic-guard">NIC guard</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#workflow">Workflow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#contributing-to-the-skill">Contributing to the skill</a></li>
+</ul>
+</li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="workload.html">Real Time Compute Workloads</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="wireshark.html">Wireshark</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="debug.html">Debug</a></li>
+</ul>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="qa.html">Quality Assurance</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">Linux RealTime Communication Testbench</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Agentic Coding</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/agentic_coding.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="agentic-coding">
+<h1>Agentic Coding<a class="headerlink" href="#agentic-coding" title="Link to this heading"></a></h1>
+<p>The repository supports working on the Linux RealTime Communication <code class="docutils literal notranslate"><span class="pre">Testbench</span></code> together with
+AI coding agents. The support is optional, independent of any particular agent product, and not
+needed to build, run or contribute to the <code class="docutils literal notranslate"><span class="pre">Testbench</span></code> in the usual way. It consists of:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">AGENTS.md</span></code> in the repository root: guidance for agents on the code base, the build, the unit
+tests, the coding style and the documentation.</p></li>
+<li><p>The <code class="docutils literal notranslate"><span class="pre">agent-rtctb</span></code> skill in <code class="docutils literal notranslate"><span class="pre">.agents/skills/agent-rtctb/</span></code>: a <code class="docutils literal notranslate"><span class="pre">SKILL.md</span></code> following the common
+<code class="docutils literal notranslate"><span class="pre">.agents/skills/&lt;name&gt;/SKILL.md</span></code> layout plus helper scripts. It lets an agent (or a human) work
+on a pair of remote target machines: synchronize the current worktree, build it there, collect
+real-time diagnostics, reset test NICs safely and run <code class="docutils literal notranslate"><span class="pre">reference</span></code> and <code class="docutils literal notranslate"><span class="pre">mirror</span></code> against each
+other.</p></li>
+</ul>
+<p>Local work such as reading code, editing, building and running the unit tests needs nothing but
+<code class="docutils literal notranslate"><span class="pre">AGENTS.md</span></code>. The skill is for running test scenarios on target hardware.</p>
+<section id="security-considerations">
+<h2>Security considerations<a class="headerlink" href="#security-considerations" title="Link to this heading"></a></h2>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p><code class="docutils literal notranslate"><span class="pre">agent-rtctb</span> <span class="pre">setup-dut</span></code> gives the agent account <strong>unrestricted passwordless root</strong> on the
+target machine (<code class="docutils literal notranslate"><span class="pre">NOPASSWD:</span> <span class="pre">ALL</span></code>, see <code class="docutils literal notranslate"><span class="pre">assets/dut/sudoers.agent-rtctb.in</span></code>). It is not a list
+of allowed commands and cannot sensibly be one: <code class="docutils literal notranslate"><span class="pre">exec</span></code> and <code class="docutils literal notranslate"><span class="pre">run-pair</span></code> run arbitrary commands
+as root with real-time priorities, raw sockets and XDP, so any list that permitted them would
+be root-equivalent as well.</p>
+<p>The real risk is therefore not limited to the commands an agent types. It is <strong>the software it
+deploys</strong>: <code class="docutils literal notranslate"><span class="pre">sync</span></code> copies the worktree to the target, <code class="docutils literal notranslate"><span class="pre">build</span></code> compiles it there, and
+<code class="docutils literal notranslate"><span class="pre">exec</span></code> and <code class="docutils literal notranslate"><span class="pre">run-pair</span></code> run the result as root. Anything in the worktree executes as root on
+the target, be it code written by the agent, code from a branch or patch, or behaviour steered
+by untrusted text the agent has read.</p>
+<p>The NIC guard described below protects against mistakes, such as cutting off the management
+link of a target. It is not a security boundary, because the real binaries can still be called
+by absolute path.</p>
+<p>Use dedicated lab machines that can be reinstalled at any time. Keep them on an isolated
+network without access to production systems, and do not keep credentials or other secrets on
+them. Review what an agent is about to run, and never let it provision a target on its own:
+<code class="docutils literal notranslate"><span class="pre">setup-dut</span></code> needs administrator credentials that only you should provide.</p>
+</div>
+<p>Security can be improved further in the future, for example by running the <code class="docutils literal notranslate"><span class="pre">Testbench</span></code> itself
+with a reduced set of capabilities instead of full root, or by relying on small privileged helpers
+for the few operations that need them, such as NIC reset and qdisc setup, instead of general
+<code class="docutils literal notranslate"><span class="pre">sudo</span></code>.</p>
+</section>
+<section id="prerequisites">
+<h2>Prerequisites<a class="headerlink" href="#prerequisites" title="Link to this heading"></a></h2>
+<p>The workstation (where the agent runs) needs <code class="docutils literal notranslate"><span class="pre">bash</span></code>, <code class="docutils literal notranslate"><span class="pre">git</span></code>, <code class="docutils literal notranslate"><span class="pre">ssh</span></code>, <code class="docutils literal notranslate"><span class="pre">rsync</span></code> and <code class="docutils literal notranslate"><span class="pre">tar</span></code>,
+plus <code class="docutils literal notranslate"><span class="pre">zstd</span></code> if the targets compress their diagnostics with it. Each target needs a Debian or
+Ubuntu based system with a PREEMPT_RT kernel, Python 3.10 or newer, <code class="docutils literal notranslate"><span class="pre">sudo</span></code> and <code class="docutils literal notranslate"><span class="pre">systemd</span></code>. The
+following packages are available on Debian 13 and Ubuntu 26.04:</p>
+<div class="literal-block-wrapper docutils container" id="id1">
+<div class="code-block-caption"><span class="caption-text">Required packages on each target</span><a class="headerlink" href="#id1" title="Link to this code"></a></div>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sudo<span class="w"> </span>apt<span class="w"> </span>update
+sudo<span class="w"> </span>apt<span class="w"> </span>install<span class="w"> </span>-y<span class="w"> </span>rsync<span class="w"> </span>sudo<span class="w"> </span>openssh-server<span class="w"> </span>python3<span class="w"> </span>iproute2<span class="w"> </span>ethtool<span class="w"> </span>kmod<span class="w"> </span>util-linux<span class="w"> </span><span class="se">\</span>
+<span class="w">   </span>systemd<span class="w"> </span>build-essential<span class="w"> </span>cmake<span class="w"> </span>pkg-config<span class="w"> </span>clang<span class="w"> </span>llvm<span class="w"> </span>libbpf-dev<span class="w"> </span>libyaml-dev<span class="w"> </span><span class="se">\</span>
+<span class="w">   </span>libxdp-dev<span class="w"> </span>libssl-dev<span class="w"> </span>linuxptp<span class="w"> </span>libcmocka-dev
+</pre></div>
+</div>
+</div>
+<p>See <a class="reference internal" href="build.html"><span class="doc">Build</span></a> for the complete list of build dependencies, including the optional ones. The
+diagnostics collected by <code class="docutils literal notranslate"><span class="pre">sysinfo</span></code> use further tools. They are optional, and missing ones are
+listed in <code class="docutils literal notranslate"><span class="pre">00-MISSING-TOOLS.txt</span></code> of the result:</p>
+<div class="literal-block-wrapper docutils container" id="id2">
+<div class="code-block-caption"><span class="caption-text">Optional packages for <code class="docutils literal notranslate"><span class="pre">sysinfo</span></code> (Debian 13)</span><a class="headerlink" href="#id2" title="Link to this code"></a></div>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sudo<span class="w"> </span>apt<span class="w"> </span>install<span class="w"> </span>-y<span class="w"> </span>numactl<span class="w"> </span>hwloc<span class="w"> </span>dmidecode<span class="w"> </span>pciutils<span class="w"> </span>usbutils<span class="w"> </span>lsof<span class="w"> </span>bpftool<span class="w"> </span>adjtimex<span class="w"> </span>zstd<span class="w"> </span><span class="se">\</span>
+<span class="w">   </span>procps<span class="w"> </span>linux-cpupower
+sudo<span class="w"> </span>apt<span class="w"> </span>install<span class="w"> </span>-y<span class="w"> </span>cpuid<span class="w">    </span><span class="c1"># x86 only</span>
+</pre></div>
+</div>
+</div>
+<div class="literal-block-wrapper docutils container" id="id3">
+<div class="code-block-caption"><span class="caption-text">Optional packages for <code class="docutils literal notranslate"><span class="pre">sysinfo</span></code> (Ubuntu 26.04)</span><a class="headerlink" href="#id3" title="Link to this code"></a></div>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sudo<span class="w"> </span>apt<span class="w"> </span>install<span class="w"> </span>-y<span class="w"> </span>numactl<span class="w"> </span>hwloc<span class="w"> </span>dmidecode<span class="w"> </span>pciutils<span class="w"> </span>usbutils<span class="w"> </span>lsof<span class="w"> </span>bpftool<span class="w"> </span>adjtimex<span class="w"> </span>zstd<span class="w"> </span><span class="se">\</span>
+<span class="w">   </span>procps<span class="w"> </span>linux-tools-common<span class="w"> </span>linux-tools-<span class="k">$(</span>uname<span class="w"> </span>-r<span class="k">)</span>
+sudo<span class="w"> </span>apt<span class="w"> </span>install<span class="w"> </span>-y<span class="w"> </span>cpuid<span class="w">    </span><span class="c1"># x86 only</span>
+</pre></div>
+</div>
+</div>
+</section>
+<section id="workstation-setup">
+<h2>Workstation setup<a class="headerlink" href="#workstation-setup" title="Link to this heading"></a></h2>
+<p>The helper scripts are plain bash and need no installation. <code class="docutils literal notranslate"><span class="pre">init</span></code> creates the configuration
+file from an example (an existing one is never overwritten) and the results directory, and can
+link the command into a directory on your <code class="docutils literal notranslate"><span class="pre">PATH</span></code>:</p>
+<div class="literal-block-wrapper docutils container" id="id4">
+<div class="code-block-caption"><span class="caption-text">Create the configuration and link the command</span><a class="headerlink" href="#id4" title="Link to this code"></a></div>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>.agents/skills/agent-rtctb/scripts/agent-rtctb<span class="w"> </span>init<span class="w"> </span>--link-bin<span class="w"> </span>~/.local/bin
+</pre></div>
+</div>
+</div>
+<p>Then list your targets in <code class="docutils literal notranslate"><span class="pre">~/.config/agent-rtctb/config.env</span></code>. The file is read by bash, so use
+<code class="docutils literal notranslate"><span class="pre">$HOME</span></code> rather than <code class="docutils literal notranslate"><span class="pre">~</span></code> inside quoted values. Only <code class="docutils literal notranslate"><span class="pre">AGENT_RTCTB_HOSTS</span></code> has to be set, all
+other variables are optional:</p>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 28.0%" />
+<col style="width: 24.0%" />
+<col style="width: 48.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Variable</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">AGENT_RTCTB_HOSTS</span></code></p></td>
+<td><p>empty (no target can be used)</p></td>
+<td><p>Space separated SSH aliases of the targets. Only these can be used.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">AGENT_RTCTB_USER</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">agent-rtctb</span></code></p></td>
+<td><p>Account on the targets. The tools always connect as this user (<code class="docutils literal notranslate"><span class="pre">ssh</span> <span class="pre">-l</span></code>), whatever your
+SSH configuration says for the alias.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">AGENT_RTCTB_SLICE</span></code></p></td>
+<td><p>empty (systemd default)</p></td>
+<td><p>Default systemd slice for <code class="docutils literal notranslate"><span class="pre">exec</span></code> and <code class="docutils literal notranslate"><span class="pre">run-pair</span></code>, overridden by <code class="docutils literal notranslate"><span class="pre">--slice</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">AGENT_RTCTB_NOTES</span></code></p></td>
+<td><p>empty</p></td>
+<td><p>Free text shown by <code class="docutils literal notranslate"><span class="pre">list-hosts</span></code>, for example the cabling between the targets.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">AGENT_RTCTB_RESULTS</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">${XDG_CACHE_HOME:-$HOME/.cache}/agent-rtctb/results</span></code></p></td>
+<td><p>Where results are stored on the workstation, see below.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">AGENT_RTCTB_REMOTE_WORKTREES</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/home/&lt;AGENT_RTCTB_USER&gt;/worktrees</span></code></p></td>
+<td><p>Directory for synchronized worktrees on the targets.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">AGENT_RTCTB_SYSINFO_COLLECTOR</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">collect-sysinfo.sh</span></code> next to the command</p></td>
+<td><p>Script that <code class="docutils literal notranslate"><span class="pre">sysinfo</span></code> copies to the targets and runs there.</p></td>
+</tr>
+</tbody>
+</table>
+<p>The location of the file itself is <code class="docutils literal notranslate"><span class="pre">${XDG_CONFIG_HOME:-$HOME/.config}/agent-rtctb/config.env</span></code>. It
+can be changed with the <code class="docutils literal notranslate"><span class="pre">AGENT_RTCTB_CONFIG</span></code> environment variable, which is not a setting of the
+file. A missing file is not an error, but then no target is configured.</p>
+<p>The SSH aliases come from your <code class="docutils literal notranslate"><span class="pre">~/.ssh/config</span></code>, which also selects the address and the key.
+<code class="docutils literal notranslate"><span class="pre">assets/ssh_config.example</span></code> is a starting point. It uses a dedicated key, which you can generate
+with:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>ssh-keygen<span class="w"> </span>-t<span class="w"> </span>ed25519<span class="w"> </span>-f<span class="w"> </span>~/.ssh/id_ed25519_agent-rtctb
+</pre></div>
+</div>
+<section id="results">
+<h3>Results<a class="headerlink" href="#results" title="Link to this heading"></a></h3>
+<p>Results are never written into the repository. <code class="docutils literal notranslate"><span class="pre">sysinfo</span></code> dumps and <code class="docutils literal notranslate"><span class="pre">run-pair</span></code> logs go to
+<code class="docutils literal notranslate"><span class="pre">${XDG_CACHE_HOME:-~/.cache}/agent-rtctb/results/&lt;worktree&gt;/</span></code>, or below <code class="docutils literal notranslate"><span class="pre">AGENT_RTCTB_RESULTS</span></code>
+if set. <code class="docutils literal notranslate"><span class="pre">agent-rtctb</span> <span class="pre">results-dir</span></code> prints (and creates) the directory for the current worktree.</p>
+<p>The agent must be allowed to read this directory. How to grant that depends on the agent; for
+example Claude Code accepts additional directories with <code class="docutils literal notranslate"><span class="pre">--add-dir</span></code> or the
+<code class="docutils literal notranslate"><span class="pre">permissions.additionalDirectories</span></code> setting. Result files contain host names, MAC addresses,
+serial numbers and process arguments of the targets. Keep them out of commits, issues and pull
+requests.</p>
+</section>
+<section id="making-the-skill-visible-to-an-agent">
+<h3>Making the skill visible to an agent<a class="headerlink" href="#making-the-skill-visible-to-an-agent" title="Link to this heading"></a></h3>
+<p>Agents that implement the common <code class="docutils literal notranslate"><span class="pre">.agents/skills/</span></code> layout find the skill in the repository by
+themselves. Agents that look elsewhere need a link to the skill directory, preferably in your user
+configuration so that nothing is added to the repository and every worktree works. <code class="docutils literal notranslate"><span class="pre">init</span></code> creates
+it and refuses to replace anything that is not a symbolic link. For Claude Code, whose user skills
+live in <code class="docutils literal notranslate"><span class="pre">~/.claude/skills</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>.agents/skills/agent-rtctb/scripts/agent-rtctb<span class="w"> </span>init<span class="w"> </span>--link-skill<span class="w"> </span>~/.claude/skills
+</pre></div>
+</div>
+</section>
+</section>
+<section id="target-provisioning">
+<h2>Target provisioning<a class="headerlink" href="#target-provisioning" title="Link to this heading"></a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">setup-dut</span></code> prepares one or more targets over SSH. It takes a login with <code class="docutils literal notranslate"><span class="pre">root</span></code> or <code class="docutils literal notranslate"><span class="pre">sudo</span></code>
+rights; a password prompt for <code class="docutils literal notranslate"><span class="pre">sudo</span></code> is supported when run from a terminal. The command is
+idempotent:</p>
+<div class="literal-block-wrapper docutils container" id="id5">
+<div class="code-block-caption"><span class="caption-text">Provision two targets and verify the agent login</span><a class="headerlink" href="#id5" title="Link to this code"></a></div>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>agent-rtctb<span class="w"> </span>setup-dut<span class="w"> </span>--verify-alias<span class="w"> </span>sut-a<span class="w"> </span>admin@192.0.2.10<span class="w"> </span>admin@192.0.2.11
+</pre></div>
+</div>
+</div>
+<p>It installs:</p>
+<ul class="simple">
+<li><p>The unprivileged account (<code class="docutils literal notranslate"><span class="pre">agent-rtctb</span></code> by default) with your public key
+(<code class="docutils literal notranslate"><span class="pre">~/.ssh/id_ed25519_agent-rtctb.pub</span></code> by default, see <code class="docutils literal notranslate"><span class="pre">--pubkey</span></code>).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">/etc/security/limits.d/90-&lt;user&gt;.conf</span></code> allowing <code class="docutils literal notranslate"><span class="pre">SCHED_FIFO</span></code> up to <code class="docutils literal notranslate"><span class="pre">--rtprio</span></code> (98 by
+default) and unlimited locked memory, as needed for AF_XDP.</p></li>
+<li><p>The NIC guard in <code class="docutils literal notranslate"><span class="pre">/usr/local/libexec/agent-rtctb-guard/</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">/etc/sudoers.d/&lt;user&gt;</span></code>, validated with <code class="docutils literal notranslate"><span class="pre">visudo</span></code> before it is activated. Read the security
+considerations above first.</p></li>
+</ul>
+<section id="nic-guard">
+<h3>NIC guard<a class="headerlink" href="#nic-guard" title="Link to this heading"></a></h3>
+<p>The guard consists of <code class="docutils literal notranslate"><span class="pre">nic-guard.py</span></code> and links named <code class="docutils literal notranslate"><span class="pre">ip</span></code>, <code class="docutils literal notranslate"><span class="pre">tc</span></code>, <code class="docutils literal notranslate"><span class="pre">ethtool</span></code>, <code class="docutils literal notranslate"><span class="pre">devlink</span></code>,
+<code class="docutils literal notranslate"><span class="pre">modprobe</span></code> and <code class="docutils literal notranslate"><span class="pre">agent-rtctb-reset-nic</span></code>. Its directory comes first in the <code class="docutils literal notranslate"><span class="pre">sudo</span></code> search path,
+so unqualified calls to these tools pass through it. It refuses to change, reset or unload:</p>
+<ul class="simple">
+<li><p>Loopback and the interface that carries the default route.</p></li>
+<li><p>USB attached Ethernet interfaces.</p></li>
+<li><p>The onboard management NIC of common x86 boards, recognised by the <code class="docutils literal notranslate"><span class="pre">e1000e</span></code> driver or by the
+Intel LAN controller at PCI slot <code class="docutils literal notranslate"><span class="pre">00:1f.6</span></code>. This is a heuristic with a default for the common
+case. It is defined by <code class="docutils literal notranslate"><span class="pre">PROTECTED_DRIVERS</span></code>, <code class="docutils literal notranslate"><span class="pre">LOM_VENDOR_ID</span></code> and <code class="docutils literal notranslate"><span class="pre">LOM_SLOT_SUFFIX</span></code> in
+<code class="docutils literal notranslate"><span class="pre">nic-guard.py</span></code>.</p></li>
+<li><p>PCI devices that are not network controllers.</p></li>
+</ul>
+</section>
+</section>
+<section id="workflow">
+<h2>Workflow<a class="headerlink" href="#workflow" title="Link to this heading"></a></h2>
+<p>Commands that take host names accept only those listed in <code class="docutils literal notranslate"><span class="pre">AGENT_RTCTB_HOSTS</span></code>. Run them from
+within the worktree. <code class="docutils literal notranslate"><span class="pre">&lt;results&gt;</span></code> below stands for the output of <code class="docutils literal notranslate"><span class="pre">agent-rtctb</span> <span class="pre">results-dir</span></code>.</p>
+<div class="literal-block-wrapper docutils container" id="id6">
+<div class="code-block-caption"><span class="caption-text">Typical session</span><a class="headerlink" href="#id6" title="Link to this code"></a></div>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>agent-rtctb<span class="w"> </span>list-hosts
+agent-rtctb<span class="w"> </span>sysinfo<span class="w"> </span>sut-a<span class="w"> </span>sut-b
+agent-rtctb<span class="w"> </span>sync<span class="w"> </span>sut-a<span class="w"> </span>sut-b
+agent-rtctb<span class="w"> </span>build<span class="w"> </span>sut-a<span class="w"> </span>sut-b
+agent-rtctb<span class="w"> </span>run-pair<span class="w"> </span>--ref-host<span class="w"> </span>sut-a<span class="w"> </span>--mirror-host<span class="w"> </span>sut-b<span class="w"> </span>--timeout<span class="w"> </span><span class="m">120</span><span class="w"> </span><span class="se">\</span>
+<span class="w">   </span>--mirror<span class="w"> </span><span class="s2">"cd tests/profinet &amp;&amp; ./flow.sh enp3s0 &amp;&amp; cp ../../build/xdp_kern_*.o . &amp;&amp; mirror -c mirror.yaml"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">   </span>--ref<span class="w"> </span><span class="s2">"cd tests/profinet &amp;&amp; ./flow.sh enp3s0 &amp;&amp; cp ../../build/xdp_kern_*.o . &amp;&amp; reference -c reference.yaml"</span>
+</pre></div>
+</div>
+</div>
+<dl>
+<dt><code class="docutils literal notranslate"><span class="pre">list-hosts</span></code></dt><dd><p>Shows the configured targets and notes. An agent is expected to run it first and to ask which
+two targets, test NICs and scenario to use unless told, because any target can act as
+<code class="docutils literal notranslate"><span class="pre">reference</span></code> or <code class="docutils literal notranslate"><span class="pre">mirror</span></code> depending on the cabling.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">sysinfo</span></code></dt><dd><p>Collects hardware, CPU frequency and C-state, kernel, IRQ affinity, cgroup, network, TSN, PTP
+and tracing information and stores it in <code class="docutils literal notranslate"><span class="pre">&lt;results&gt;/sysinfo-&lt;timestamp&gt;/&lt;host&gt;/</span></code>. Start
+with <code class="docutils literal notranslate"><span class="pre">extracted/00-SUMMARY.txt</span></code> and <code class="docutils literal notranslate"><span class="pre">extracted/00-MISSING-TOOLS.txt</span></code>, then look at the
+individual files. Files with the suffixes <code class="docutils literal notranslate"><span class="pre">.t0</span></code> and <code class="docutils literal notranslate"><span class="pre">.t1_after_1s</span></code> hold two samples taken
+one second apart.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">sync</span></code></dt><dd><p>Copies the current worktree to <code class="docutils literal notranslate"><span class="pre">&lt;remote-worktrees&gt;/&lt;worktree&gt;/RTC-Testbench/</span></code> on the
+targets, without <code class="docutils literal notranslate"><span class="pre">.git</span></code>, <code class="docutils literal notranslate"><span class="pre">.claude</span></code>, <code class="docutils literal notranslate"><span class="pre">.agents</span></code> and build directories.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">build</span></code></dt><dd><p>Configures and builds there, in <code class="docutils literal notranslate"><span class="pre">build/</span></code> next to <code class="docutils literal notranslate"><span class="pre">src/</span></code>, so that <code class="docutils literal notranslate"><span class="pre">../../build/*</span></code> used by
+the scenarios in <code class="docutils literal notranslate"><span class="pre">tests/</span></code> resolves. Unit tests are built and run if <code class="docutils literal notranslate"><span class="pre">cmocka</span></code> is installed.
+Further arguments after <code class="docutils literal notranslate"><span class="pre">--</span></code> go to <code class="docutils literal notranslate"><span class="pre">cmake</span></code>.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">exec</span></code></dt><dd><p>Runs a command on one or more targets in the synchronized worktree, as root, below
+<code class="docutils literal notranslate"><span class="pre">systemd-run</span></code>. <code class="docutils literal notranslate"><span class="pre">build/</span></code> is first in <code class="docutils literal notranslate"><span class="pre">PATH</span></code> and <code class="docutils literal notranslate"><span class="pre">BUILD_DIR</span></code> is set. The worktree
+directory is created by <code class="docutils literal notranslate"><span class="pre">sync</span></code>, so run that first. The command is passed as a single string
+to a shell, so quote it as one unit. <code class="docutils literal notranslate"><span class="pre">--timeout</span></code> (180 seconds by default) bounds the run and
+<code class="docutils literal notranslate"><span class="pre">--slice</span></code> selects the systemd slice.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">run-pair</span></code></dt><dd><p>Starts <code class="docutils literal notranslate"><span class="pre">--mirror</span></code> on one target, waits briefly, runs <code class="docutils literal notranslate"><span class="pre">--ref</span></code> on the other and then fetches
+both logs to <code class="docutils literal notranslate"><span class="pre">&lt;results&gt;/&lt;run-id&gt;/ref-&lt;host&gt;/</span></code> and <code class="docutils literal notranslate"><span class="pre">mirror-&lt;host&gt;/</span></code>. The commands see
+<code class="docutils literal notranslate"><span class="pre">RUN_DIR</span></code> as a place for additional output that is fetched as well. Like all scenarios, the
+<code class="docutils literal notranslate"><span class="pre">mirror</span></code> is started first. Each command runs in a transient systemd unit that ends with the
+command, so the application has to stay in the foreground. The <code class="docutils literal notranslate"><span class="pre">mirror.sh</span></code> and <code class="docutils literal notranslate"><span class="pre">ref.sh</span></code>
+wrappers in <code class="docutils literal notranslate"><span class="pre">tests/</span></code>, which start it in the background and exit, cannot be used as they are.
+Their steps can be given directly, as in the example above. The statistics of the <code class="docutils literal notranslate"><span class="pre">Testbench</span></code>
+itself go to the file set by <code class="docutils literal notranslate"><span class="pre">LogFile</span></code> in its YAML configuration, <code class="docutils literal notranslate"><span class="pre">/var/log/...</span></code> in the
+scenarios under <code class="docutils literal notranslate"><span class="pre">tests/</span></code>. <code class="docutils literal notranslate"><span class="pre">run-pair</span></code> does not fetch that path, so read it afterwards with
+<code class="docutils literal notranslate"><span class="pre">exec</span></code>, for example <code class="docutils literal notranslate"><span class="pre">agent-rtctb</span> <span class="pre">exec</span> <span class="pre">sut-a</span> <span class="pre">--</span> <span class="pre">cat</span> <span class="pre">/var/log/reference_vid100.log</span></code>.</p>
+<p>Three details matter when running a scenario this way:</p>
+<ul class="simple">
+<li><p>The threads are pinned to the CPUs in the YAML files. Where CPUs are isolated, the default
+<code class="docutils literal notranslate"><span class="pre">system.slice</span></code> usually excludes them and thread creation fails with <code class="docutils literal notranslate"><span class="pre">Invalid</span> <span class="pre">argument</span></code>.
+Select a slice that allows them with <code class="docutils literal notranslate"><span class="pre">--slice</span></code>. <code class="docutils literal notranslate"><span class="pre">systemctl</span> <span class="pre">show</span> <span class="pre">-p</span> <span class="pre">AllowedCPUs</span> <span class="pre">&lt;slice&gt;</span></code>
+lists what a slice allows, and that includes the CPU of the <code class="docutils literal notranslate"><span class="pre">Log</span></code> thread.</p></li>
+<li><p>Unless <code class="docutils literal notranslate"><span class="pre">ApplicationBaseStartTimeNS</span></code> is set, the threads start 30 seconds after the program.
+Use <code class="docutils literal notranslate"><span class="pre">0</span></code> to start at once, which is fine without PTP, or make sure the commands run longer.</p></li>
+<li><p>The applications run until they are stopped. Bound them with <code class="docutils literal notranslate"><span class="pre">timeout</span> <span class="pre">-s</span> <span class="pre">INT</span> <span class="pre">&lt;seconds&gt;</span></code>,
+for example <code class="docutils literal notranslate"><span class="pre">--ref</span> <span class="pre">&quot;timeout</span> <span class="pre">-s</span> <span class="pre">INT</span> <span class="pre">15</span> <span class="pre">reference</span> <span class="pre">-c</span> <span class="pre">reference.yaml&quot;</span></code>. The exit status of
+the command, 124 in this case, becomes the exit status of <code class="docutils literal notranslate"><span class="pre">agent-rtctb</span></code>. The one-way
+figures are only meaningful with synchronized clocks (PTP).</p></li>
+</ul>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">--lock</span> <span class="pre">&lt;key&gt;</span></code></dt><dd><p><code class="docutils literal notranslate"><span class="pre">exec</span></code> takes a non-blocking lock named after the key on the target if <code class="docutils literal notranslate"><span class="pre">--lock</span></code> is given,
+and <code class="docutils literal notranslate"><span class="pre">reset-nic</span></code> always does (its key is the NIC unless changed, <code class="docutils literal notranslate"><span class="pre">--no-lock</span></code> disables it).
+The lock keeps two runs from using the same NIC at once: the second one fails at once instead
+of waiting, prints which lock is held and exits with status 75. Use the NIC name or PCI
+address as key. For <code class="docutils literal notranslate"><span class="pre">run-pair</span></code> the key only becomes part of the run directory name.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">reset-nic</span></code></dt><dd><p>Brings a test NIC back to a clean state. Always use it instead of calling <code class="docutils literal notranslate"><span class="pre">modprobe</span> <span class="pre">-r</span></code> or
+writing to <code class="docutils literal notranslate"><span class="pre">/sys/bus/pci</span></code>. The default mode is the least invasive one:</p>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 15.0%" />
+<col style="width: 85.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Mode</p></th>
+<th class="head"><p>Action</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">soft</span></code></p></td>
+<td><p>Detach XDP, delete VLANs, <code class="docutils literal notranslate"><span class="pre">taprio</span></code> and <code class="docutils literal notranslate"><span class="pre">etf</span></code> qdiscs, bounce the link and wait for
+carrier.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">adapter</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">soft</span></code> plus <code class="docutils literal notranslate"><span class="pre">ethtool</span> <span class="pre">--reset</span> <span class="pre">&lt;iface&gt;</span> <span class="pre">all</span></code>. The command fails with a hint if the
+driver does not support it, which is the case for <code class="docutils literal notranslate"><span class="pre">igc</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">driver</span></code></p></td>
+<td><p>Unbind and bind the single port. Safe if sibling ports on the same driver are busy.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">module</span></code></p></td>
+<td><p>Unload and load the kernel module. Resets all ports bound to that driver on the target,
+so avoid it while a sibling port is in use.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">pci</span></code></p></td>
+<td><p>PCIe function level reset plus driver rebind, for hung NIC firmware or DMA.</p></td>
+</tr>
+</tbody>
+</table>
+<p>The <code class="docutils literal notranslate"><span class="pre">driver</span></code>, <code class="docutils literal notranslate"><span class="pre">module</span></code> and <code class="docutils literal notranslate"><span class="pre">pci</span></code> modes probe the driver again, which also discards
+settings made with <code class="docutils literal notranslate"><span class="pre">ethtool</span></code> (for example a restricted set of advertised link modes) and
+queue configuration. Apply them again afterwards, as the <code class="docutils literal notranslate"><span class="pre">flow.sh</span></code> scripts of the scenarios do.</p>
+</dd>
+</dl>
+</section>
+<section id="contributing-to-the-skill">
+<h2>Contributing to the skill<a class="headerlink" href="#contributing-to-the-skill" title="Link to this heading"></a></h2>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>AGENTS.md                                  Guidance for agents
+.agents/skills/agent-rtctb/
+    SKILL.md                               What an agent reads
+    scripts/agent-rtctb                    Command line interface
+    scripts/agent-rtctb-setup-dut          Target provisioning over SSH
+    scripts/collect-sysinfo.sh             Diagnostics, runs as root on the target
+    assets/dut/                            Files installed on the targets
+    assets/*.example                       Configuration examples
+</pre></div>
+</div>
+<p>When changing a subcommand or an option, update <code class="docutils literal notranslate"><span class="pre">SKILL.md</span></code>, this page and <code class="docutils literal notranslate"><span class="pre">AGENTS.md</span></code> if
+needed. The shell scripts are checked with <code class="docutils literal notranslate"><span class="pre">shellcheck</span></code> and formatted with <code class="docutils literal notranslate"><span class="pre">shfmt</span> <span class="pre">-i</span> <span class="pre">2</span> <span class="pre">-s</span></code>,
+the Python guard with <code class="docutils literal notranslate"><span class="pre">black</span></code>, <code class="docutils literal notranslate"><span class="pre">isort</span></code> and <code class="docutils literal notranslate"><span class="pre">flake8</span></code>, and every file needs license
+information, see <a class="reference internal" href="qa.html"><span class="doc">Quality Assurance</span></a>. These checks also run as pre-commit hooks.</p>
+<p>Keep tracked files free of anything specific to a lab or a person: use the <code class="docutils literal notranslate"><span class="pre">sut-a</span></code> and <code class="docutils literal notranslate"><span class="pre">sut-b</span></code>
+placeholders and addresses from the documentation ranges (<code class="docutils literal notranslate"><span class="pre">192.0.2.0/24</span></code>), and never add host
+names, accounts, keys or result data.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="test.html" class="btn btn-neutral float-left" title="Test runs" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="workload.html" class="btn btn-neutral float-right" title="Real Time Compute Workloads" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2022-2026, Linutronix GmbH.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>
