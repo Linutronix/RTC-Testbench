@@ -238,6 +238,10 @@ static int config_parse_ulong(const char *value, unsigned long long *ret)
 {
 	char *endptr;
 
+	/* strtoull() accepts negative numbers and silently negates them. */
+	if (strchr(value, '-'))
+		return -ERANGE;
+
 	errno = 0;
 	*ret = strtoull(value, &endptr, 10);
 	if (errno != 0 || endptr == value || *endptr != '\0')

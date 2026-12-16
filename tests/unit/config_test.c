@@ -345,6 +345,8 @@ static void test_invalid_int(void __unused **state)
 static void test_invalid_ulong(void __unused **state)
 {
 	assert_int_equal(load_config("TsnHighRxWorkloadSkipCount: foo\n"), -EINVAL);
+	assert_int_equal(load_config("TsnHighRxWorkloadSkipCount: -1\n"), -EINVAL);
+	assert_int_equal(load_config("TsnHighNumFramesPerCycle: -1\n"), -EINVAL);
 }
 
 static void test_invalid_time(void __unused **state)
