@@ -478,8 +478,19 @@ settings and the defaults derived from the chunk counts):
   ``MemNumTxChunks`` defaults to ``4096``, an ``XdpNumTxDescs`` above ``4096`` needs a
   ``MemNumTxChunks`` of its own.
 
-The options apply to the zero-copy, the copy and the skb (generic XDP) modes alike; in the last two
-the kernel copies frames into and out of the chunks of the same UMEM.
+The kernel additionally limits ``MemBufferHeadroom`` to roughly ``MemChunkSize - 704`` bytes on
+x86-64 (``chunk size - 256 - SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) - 128``, depending on
+the kernel configuration). This is not checked at load time: creating the UMEM fails and a hint is
+printed.
+
+In zero-copy mode the kernel is stricter when the socket is bound: the Rx part of a chunk,
+``MemChunkSize - 256 - MemBufferHeadroom`` rounded down to a multiple of 128 bytes, has to hold the
+MTU of the interface plus 26 bytes (1526 bytes for an MTU of 1500). With 2048 byte chunks the
+headroom is therefore limited to 256 bytes, with 4096 byte chunks to 2304 bytes. This depends on the
+MTU and is not checked at load time either: binding the socket fails with ``EINVAL`` and a hint is
+printed. The limit does not apply to the copy and skb modes. The options apply to the zero-copy,
+the copy and the skb (generic XDP) modes alike; in the last two the kernel copies frames into and
+out of the chunks of the same UMEM.
 
 Network interface configuration
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
