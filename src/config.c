@@ -24,6 +24,7 @@
 #include "stat.h"
 #include "thread.h"
 #include "utils.h"
+#include "xdp.h"
 
 #include "dcp_thread.h"
 #include "layer2_thread.h"
@@ -1012,6 +1013,61 @@ void config_print_values(void)
 	config_print_separator();
 	config_print_globals();
 	config_print_tcs();
+}
+
+static size_t config_xdp_tx_meta_len(const struct traffic_class_config *conf)
+{
+#if defined(HAVE_XDP_TX_TIME) || defined(TX_TIMESTAMP)
+	if (conf->tx_time_enabled || conf->tx_hwtstamp_enabled)
+		return sizeof(struct xsk_tx_metadata);
+#else
+	(void)conf;
+#endif
+	return 0;
+}
+
+void config_resolve_xdp_mem(const struct traffic_class_config *conf, struct xdp_mem_config *out)
+{
+	const size_t page_size = mem_get_page_size();
+
+	memset(out, 0, sizeof(*out));
+
+	out->chunk_size = conf->mem_chunk_size ? conf->mem_chunk_size : page_size;
+	out->chunk_alignment = conf->mem_chunk_alignment ? conf->mem_chunk_alignment : page_size;
+	out->buffer_headroom = conf->mem_buffer_headroom;
+	out->tx_metadata_len = config_xdp_tx_meta_len(conf);
+
+	/* Unaligned UMEM is enabled only when explicitly requested via config. */
+	out->unaligned_chunks = conf->xdp_unaligned_mode;
+
+	/*
+	 * Rx ring size defaults to largest power of 2 <= num_rx_chunks; Fill ring size defaults to
+	 * Rx ring size capped at the largest power of 2 <= num_rx_chunks.
+	 */
+	out->num_rx_chunks =
+		conf->mem_num_rx_chunks ? conf->mem_num_rx_chunks : XDP_DEFAULT_NUM_DESCS;
+	out->xdp_num_rx_descs = conf->xdp_num_rx_descs ? conf->xdp_num_rx_descs
+						       : mem_prev_power_of_two(out->num_rx_chunks);
+	if (conf->xdp_num_fill_descs) {
+		out->xdp_num_fill_descs = conf->xdp_num_fill_descs;
+	} else {
+		size_t max_fill = mem_prev_power_of_two(out->num_rx_chunks);
+
+		out->xdp_num_fill_descs =
+			out->xdp_num_rx_descs < max_fill ? out->xdp_num_rx_descs : max_fill;
+	}
+
+	/*
+	 * Tx ring size defaults to the largest power of 2 <= num_tx_chunks, so that a derived Tx
+	 * ring never holds more entries than there are Tx chunks; the Completion ring follows the
+	 * Tx ring.
+	 */
+	out->num_tx_chunks =
+		conf->mem_num_tx_chunks ? conf->mem_num_tx_chunks : XDP_DEFAULT_NUM_DESCS;
+	out->xdp_num_tx_descs = conf->xdp_num_tx_descs ? conf->xdp_num_tx_descs
+						       : mem_prev_power_of_two(out->num_tx_chunks);
+	out->xdp_num_comp_descs =
+		conf->xdp_num_comp_descs ? conf->xdp_num_comp_descs : out->xdp_num_tx_descs;
 }
 
 /* Similar to test/profinet. */

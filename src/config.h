@@ -23,6 +23,7 @@
 #include "app_config.h"
 
 #include "log_level.h"
+#include "mem.h"
 #include "security.h"
 #include "stat.h"
 
@@ -287,6 +288,20 @@ struct application_config {
 
 extern struct application_config app_config;
 
+struct xdp_mem_config {
+	size_t num_rx_chunks;
+	size_t num_tx_chunks;
+	size_t xdp_num_rx_descs;
+	size_t xdp_num_tx_descs;
+	size_t xdp_num_fill_descs;
+	size_t xdp_num_comp_descs;
+	size_t chunk_size;
+	size_t chunk_alignment;
+	size_t buffer_headroom;
+	size_t tx_metadata_len;
+	bool unaligned_chunks;
+};
+
 int config_read_from_file(const char *config_file);
 int config_set_defaults(bool mirror_enabled);
 void config_print_values(void);
@@ -294,6 +309,7 @@ bool config_sanity_check(bool mirror_enabled);
 void config_free(void);
 bool config_is_tc_active(enum stat_frame_type type);
 void config_print_separator(void);
+void config_resolve_xdp_mem(const struct traffic_class_config *conf, struct xdp_mem_config *out);
 
 static inline bool config_have_busy_poll(void)
 {

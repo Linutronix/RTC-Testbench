@@ -332,6 +332,7 @@ static void test_type_non_xdp_socket_type(void __unused **state)
 static void test_type_mem_options(void __unused **state)
 {
 	const struct traffic_class_config *conf = &app_config.classes[TSN_HIGH_FRAME_TYPE];
+	struct xdp_mem_config resolved;
 
 	/* Without XdpUnalignedMode, non-default chunk alignment stays aligned. */
 	assert_int_equal(load_config("TsnHighMemChunkSize: 2K\n"
@@ -355,8 +356,17 @@ static void test_type_mem_options(void __unused **state)
 	assert_int_equal(conf->xdp_num_fill_descs, 256);
 	assert_int_equal(conf->xdp_num_comp_descs, 128);
 
+	config_resolve_xdp_mem(conf, &resolved);
+	assert_false(resolved.unaligned_chunks);
+	assert_int_equal(resolved.xdp_num_rx_descs, 512);
+	assert_int_equal(resolved.xdp_num_tx_descs, 256);
+	assert_int_equal(resolved.xdp_num_fill_descs, 256);
+	assert_int_equal(resolved.xdp_num_comp_descs, 128);
+
 	assert_int_equal(load_config("TsnHighXdpUnalignedMode: true\n"), 0);
 	assert_true(conf->xdp_unaligned_mode);
+	config_resolve_xdp_mem(conf, &resolved);
+	assert_true(resolved.unaligned_chunks);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -488,6 +498,38 @@ static void test_invalid_mem_options(void __unused **state)
 	assert_int_equal(load_config("UdpHighMemChunkSize: 2048\n"), -ENOENT);
 }
 
+/*
+ * Without any Mem* / XdpNum*Descs / XdpUnalignedMode option the UMEM layout has to be the one
+ * which was hardcoded before the options became configurable: 4096 Rx and 4096 Tx chunks of one
+ * page each, 4096 descriptors on every ring, aligned chunks, no headroom. Existing configurations
+ * rely on this.
+ */
+static void test_mem_defaults_match_legacy_layout(void __unused **state)
+{
+	const enum stat_frame_type types[] = {TSN_HIGH_FRAME_TYPE, TSN_LOW_FRAME_TYPE,
+					      RTC_FRAME_TYPE};
+	const size_t page_size = mem_get_page_size();
+	struct xdp_mem_config resolved;
+	size_t i;
+
+	assert_int_equal(config_set_defaults(false), 0);
+
+	for (i = 0; i < ARRAY_SIZE(types); i++) {
+		config_resolve_xdp_mem(&app_config.classes[types[i]], &resolved);
+
+		assert_int_equal(resolved.num_rx_chunks, 4096);
+		assert_int_equal(resolved.num_tx_chunks, 4096);
+		assert_int_equal(resolved.xdp_num_rx_descs, 4096);
+		assert_int_equal(resolved.xdp_num_tx_descs, 4096);
+		assert_int_equal(resolved.xdp_num_fill_descs, 4096);
+		assert_int_equal(resolved.xdp_num_comp_descs, 4096);
+		assert_int_equal(resolved.chunk_size, page_size);
+		assert_int_equal(resolved.chunk_alignment, page_size);
+		assert_int_equal(resolved.buffer_headroom, 0);
+		assert_false(resolved.unaligned_chunks);
+	}
+}
+
 static int load_opt(const char *cls, const char *opt, const char *val)
 {
 	char yaml[160];
@@ -520,6 +562,68 @@ static void test_mem_negative_sizes_rejected(void __unused **state)
 	setup(NULL);
 }
 
+static void test_mem_resolve_all_branches(void __unused **state)
+{
+	const size_t page = mem_get_page_size();
+	struct traffic_class_config conf;
+	struct xdp_mem_config r;
+
+	memset(&conf, 0, sizeof(conf));
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.chunk_size, page);
+	assert_int_equal(r.chunk_alignment, page);
+	assert_int_equal(r.num_rx_chunks, 4096);
+	assert_int_equal(r.num_tx_chunks, 4096);
+	assert_int_equal(r.xdp_num_rx_descs, 4096);
+	assert_int_equal(r.xdp_num_fill_descs, 4096);
+	assert_int_equal(r.xdp_num_tx_descs, 4096);
+	assert_int_equal(r.xdp_num_comp_descs, 4096);
+
+	conf.mem_num_rx_chunks = 1000;
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.xdp_num_rx_descs, 512);
+	assert_int_equal(r.xdp_num_fill_descs, 512);
+	conf.xdp_num_rx_descs = 128;
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.xdp_num_rx_descs, 128);
+	assert_int_equal(r.xdp_num_fill_descs, 128);
+	conf.xdp_num_rx_descs = 1024;
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.xdp_num_rx_descs, 1024);
+	assert_int_equal(r.xdp_num_fill_descs, 512); /* capped */
+
+	memset(&conf, 0, sizeof(conf));
+	conf.mem_num_tx_chunks = 100;
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.num_tx_chunks, 100);
+	assert_int_equal(r.xdp_num_tx_descs, 64);
+	assert_int_equal(r.xdp_num_comp_descs, 64);
+	conf.xdp_num_tx_descs = 256;
+	conf.xdp_num_comp_descs = 64;
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.xdp_num_tx_descs, 256);
+	assert_int_equal(r.xdp_num_comp_descs, 64);
+
+	memset(&conf, 0, sizeof(conf));
+	conf.xdp_num_tx_descs = 512;
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.num_tx_chunks, 4096); /* independent of the Tx ring */
+	assert_int_equal(r.xdp_num_tx_descs, 512);
+	assert_int_equal(r.xdp_num_comp_descs, 512);
+
+	conf.xdp_unaligned_mode = true;
+	conf.mem_buffer_headroom = 64;
+	config_resolve_xdp_mem(&conf, &r);
+	assert_true(r.unaligned_chunks);
+	assert_int_equal(r.buffer_headroom, 64);
+
+	if (config_have_xdp_tx_time()) {
+		conf.tx_time_enabled = true;
+		config_resolve_xdp_mem(&conf, &r);
+		assert_int_equal(r.tx_metadata_len, 24);
+	}
+}
+
 static void test_mem_size_parser(void __unused **state)
 {
 	const struct traffic_class_config *conf = &app_config.classes[TSN_HIGH_FRAME_TYPE];
@@ -546,6 +650,38 @@ static void test_mem_size_parser(void __unused **state)
 	assert_int_equal(load_opt("TsnHigh", "MemChunkSize", "18446744073709551615K"), -EINVAL);
 	assert_int_equal(load_opt("TsnHigh", "MemChunkSize", "17592186044416G"),
 			 -EINVAL); /* 2^44 G */
+}
+
+static void test_mem_tx_metadata_len(void __unused **state)
+{
+	struct traffic_class_config conf;
+	struct xdp_mem_config r;
+	const bool have_meta = config_have_xdp_tx_time() || config_have_tx_timestamp();
+
+	memset(&conf, 0, sizeof(conf));
+
+	/* Neither Tx launch time nor Tx HW timestamp: no metadata in front of the frames. */
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.tx_metadata_len, 0);
+
+	/* struct xsk_tx_metadata (24 bytes) for either feature, when the build supports it. */
+	conf.tx_time_enabled = true;
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.tx_metadata_len, config_have_xdp_tx_time() ? 24 : 0);
+
+	conf.tx_time_enabled = false;
+	conf.tx_hwtstamp_enabled = true;
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.tx_metadata_len, have_meta ? 24 : 0);
+
+	conf.tx_time_enabled = true;
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.tx_metadata_len, have_meta ? 24 : 0);
+
+	/* Launch time exists for TsnHigh, TsnLow and GenericL2 only. */
+	assert_int_equal(load_opt("Rtc", "TxTimeEnabled", "true"), -ENOENT);
+	assert_int_equal(load_opt("Rtc", "TxTimeStampEnabled", "true"), 0);
+	assert_int_equal(load_opt("TsnLow", "TxTimeEnabled", "true"), 0);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -724,8 +860,12 @@ int main(void)
 						teardown),
 		cmocka_unit_test_setup_teardown(test_print_values, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_invalid_mem_options, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_defaults_match_legacy_layout, setup,
+						teardown),
 		cmocka_unit_test_setup_teardown(test_mem_negative_sizes_rejected, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_resolve_all_branches, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_mem_size_parser, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_tx_metadata_len, setup, teardown),
 
 		/* Structural / file level errors */
 		cmocka_unit_test_setup_teardown(test_unknown_global_option, setup, teardown),
