@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause
 /*
  * Copyright (C) 2020-2026 Linutronix GmbH
+ * Copyright (C) 2026 Intel Corporation
  * Author Kurt Kanzenbach <kurt@linutronix.de>
+ * Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
  */
 
 #include <errno.h>
@@ -10,11 +12,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <yaml.h>
 
 #include <linux/if_ether.h>
 
 #include "config.h"
+#include "mem.h"
 #include "net_def.h"
 #include "security.h"
 #include "stat.h"
@@ -84,6 +88,11 @@ static const struct config_class_option class_options[] = {
 	CLASS_OPTION("XdpZcMode", xdp_zc_mode, CONFIG_TYPE_BOOL, TC_XDP),
 	CLASS_OPTION("XdpWakeupMode", xdp_wakeup_mode, CONFIG_TYPE_BOOL, TC_XDP),
 	CLASS_OPTION("XdpBusyPollMode", xdp_busy_poll_mode, CONFIG_TYPE_BOOL, TC_XDP),
+	CLASS_OPTION("XdpUnalignedMode", xdp_unaligned_mode, CONFIG_TYPE_BOOL, TC_RT),
+	CLASS_OPTION("XdpNumRxDescs", xdp_num_rx_descs, CONFIG_TYPE_SIZE, TC_RT),
+	CLASS_OPTION("XdpNumTxDescs", xdp_num_tx_descs, CONFIG_TYPE_SIZE, TC_RT),
+	CLASS_OPTION("XdpNumFillDescs", xdp_num_fill_descs, CONFIG_TYPE_SIZE, TC_RT),
+	CLASS_OPTION("XdpNumCompDescs", xdp_num_comp_descs, CONFIG_TYPE_SIZE, TC_RT),
 	CLASS_OPTION("TxTimeStampEnabled", tx_hwtstamp_enabled, CONFIG_TYPE_BOOL, TC_XDP),
 
 	/* TxTime options */
@@ -105,6 +114,13 @@ static const struct config_class_option class_options[] = {
 	CLASS_OPTION("TxThreadCpu", tx_thread_cpu, CONFIG_TYPE_INT, TC_ALL),
 	CLASS_OPTION("RxThreadCpu", rx_thread_cpu, CONFIG_TYPE_INT, TC_ALL),
 	CLASS_OPTION("Interface", interface, CONFIG_TYPE_INTERFACE, TC_ALL),
+
+	/* RT UMEM memory reservation options */
+	CLASS_OPTION("MemChunkSize", mem_chunk_size, CONFIG_TYPE_MEM_SIZE, TC_RT),
+	CLASS_OPTION("MemChunkAlignment", mem_chunk_alignment, CONFIG_TYPE_MEM_SIZE, TC_RT),
+	CLASS_OPTION("MemBufferHeadroom", mem_buffer_headroom, CONFIG_TYPE_MEM_SIZE, TC_RT),
+	CLASS_OPTION("MemNumRxChunks", mem_num_rx_chunks, CONFIG_TYPE_SIZE, TC_RT),
+	CLASS_OPTION("MemNumTxChunks", mem_num_tx_chunks, CONFIG_TYPE_SIZE, TC_RT),
 
 	/* Burst options */
 	CLASS_OPTION("BurstPeriodNS", burst_period_ns, CONFIG_TYPE_TIME, TC_BURST),
@@ -236,13 +252,61 @@ static int config_parse_int(const char *value, long *ret)
 
 static int config_parse_ulong(const char *value, unsigned long long *ret)
 {
+	const char *p = value;
 	char *endptr;
+
+	/* strtoull() accepts a minus sign and wraps around: reject negative numbers. */
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (*p == '-')
+		return -ERANGE;
 
 	errno = 0;
 	*ret = strtoull(value, &endptr, 10);
 	if (errno != 0 || endptr == value || *endptr != '\0')
 		return -ERANGE;
 
+	return 0;
+}
+
+static int config_parse_mem_size(const char *value, size_t *ret)
+{
+	unsigned long long tmp, mult = 1;
+	const char *p = value;
+	char *endptr;
+
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (*p == '-')
+		return -ERANGE;
+
+	errno = 0;
+	tmp = strtoull(value, &endptr, 10);
+	if (errno != 0 || endptr == value)
+		return -ERANGE;
+
+	if (*endptr == '\0') {
+		if (tmp > SIZE_MAX)
+			return -ERANGE;
+		*ret = (size_t)tmp;
+		return 0;
+	}
+
+	if (!strcasecmp(endptr, "k") || !strcasecmp(endptr, "kb") || !strcasecmp(endptr, "kib"))
+		mult = 1024ULL;
+	else if (!strcasecmp(endptr, "m") || !strcasecmp(endptr, "mb") ||
+		 !strcasecmp(endptr, "mib"))
+		mult = 1024ULL * 1024ULL;
+	else if (!strcasecmp(endptr, "g") || !strcasecmp(endptr, "gb") ||
+		 !strcasecmp(endptr, "gib"))
+		mult = 1024ULL * 1024ULL * 1024ULL;
+	else
+		return -EINVAL;
+
+	if (__builtin_mul_overflow(tmp, mult, &tmp) || tmp > SIZE_MAX)
+		return -ERANGE;
+
+	*ret = (size_t)tmp;
 	return 0;
 }
 
@@ -438,6 +502,17 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		unsigned long long result;
 
 		if (config_parse_ulong(value, &result)) {
+			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			return -EINVAL;
+		}
+
+		*(size_t *)(base + opt->offset) = result;
+		break;
+	}
+	case CONFIG_TYPE_MEM_SIZE: {
+		size_t result;
+
+		if (config_parse_mem_size(value, &result)) {
 			fprintf(stderr, "The value for '%s' is invalid!\n", key);
 			return -EINVAL;
 		}
@@ -807,7 +882,8 @@ static void config_print_value(const struct config_app_option *opt, const void *
 		printf("%" PRIu64 "\n", value);
 		break;
 	}
-	case CONFIG_TYPE_SIZE: {
+	case CONFIG_TYPE_SIZE:
+	case CONFIG_TYPE_MEM_SIZE: {
 		size_t value = *(size_t *)(base + opt->offset);
 
 		printf("%zu\n", value);
@@ -956,6 +1032,7 @@ int config_set_defaults(bool mirror_enabled)
 	static const char *default_json_host = "localhost";
 	static const char *default_udp_low_port = "6666";
 	static const char *default_json_port = "58415";
+	const size_t page_size = mem_get_page_size();
 	struct traffic_class_config *conf;
 	struct timespec current;
 	int ret = -ENOMEM;
@@ -973,6 +1050,11 @@ int config_set_defaults(bool mirror_enabled)
 	app_config.application_xdp_program = strdup(default_xdp_program);
 	if (!app_config.application_xdp_program)
 		goto out;
+
+	for (int i = 0; i < NUM_FRAME_TYPES; i++) {
+		app_config.classes[i].mem_chunk_size = page_size;
+		app_config.classes[i].mem_chunk_alignment = page_size;
+	}
 
 	/* TSN High */
 	conf = &app_config.classes[TSN_HIGH_FRAME_TYPE];

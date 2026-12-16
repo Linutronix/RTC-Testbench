@@ -1,7 +1,9 @@
 .. SPDX-License-Identifier: BSD-2-Clause
 ..
 .. Copyright (C) 2022-2026 Linutronix GmbH
+.. Copyright (C) 2026 Intel Corporation
 .. Author Kurt Kanzenbach <kurt@linutronix.de>
+.. Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
 ..
 .. Testbench documentation configuration file.
 ..
@@ -102,6 +104,28 @@ Possible parameters include:
    * - <Class>XdpBusyPollMode (Boolean)
      - Drive XDP socket in busy poll mode. Only XDP traffic classes.
 
+   * - <Class>XdpUnalignedMode (Boolean)
+     - Enable unaligned UMEM chunk mode (``XDP_UMEM_UNALIGNED_CHUNK_FLAG``). Only valid for
+       real-time classes (``TsnHigh``, ``TsnLow``, ``Rtc``, ``GenericL2``) with ``AF_XDP``
+       (default ``false``).
+
+   * - <Class>XdpNumRxDescs (Integer)
+     - Number of AF_XDP Rx ring descriptors (power of 2; ``0`` = largest power of 2
+       ``<= MemNumRxChunks``). Only valid for real-time classes with ``AF_XDP``.
+
+   * - <Class>XdpNumTxDescs (Integer)
+     - Number of AF_XDP Tx ring descriptors (power of 2; ``0`` = largest power of 2
+       ``<= MemNumTxChunks``). Only valid for real-time classes with ``AF_XDP``.
+
+   * - <Class>XdpNumFillDescs (Integer)
+     - Number of UMEM Fill ring descriptors (power of 2, ``<= MemNumRxChunks``; ``0`` =
+       ``XdpNumRxDescs`` capped at largest power of 2 ``<= MemNumRxChunks``). Only valid for
+       real-time classes with ``AF_XDP``.
+
+   * - <Class>XdpNumCompDescs (Integer)
+     - Number of UMEM Completion ring descriptors (power of 2; ``0`` = ``XdpNumTxDescs``). Only
+       valid for real-time classes with ``AF_XDP``.
+
    * - <Class>TxTimeEnabled (Boolean)
      - Use Tx Launch Time for all transmitted frames (requires ETF Qdisc). Only valid for TsnHigh,
        TsnLow and GenericL2. In combination with ``AF_XDP`` it requires libxdp >= v1.5.0 and Linux
@@ -143,6 +167,32 @@ Possible parameters include:
 
    * - <Class>FrameLength (Integer)
      - Length of frames excluding four bytes of FCS
+
+   * - <Class>MemChunkSize (Size)
+     - UMEM chunk size in bytes (optional ``K``, ``M`` suffix; defaults to the system ``PAGE_SIZE``).
+       Must be a power of 2 in ``[2048, PAGE_SIZE]`` so chunks never cross page boundaries. Only
+       valid for real-time classes (``TsnHigh``, ``TsnLow``, ``Rtc``, ``GenericL2``) with
+       ``AF_XDP``.
+
+   * - <Class>MemChunkAlignment (Size)
+     - Chunk stride alignment in bytes (power of 2 in ``[MemChunkSize, PAGE_SIZE]``; defaults to
+       system ``PAGE_SIZE``). Set equal to ``MemChunkSize`` (e.g., ``2048``) to pack multiple
+       sub-page chunks per page.
+
+   * - <Class>MemBufferHeadroom (Size)
+     - Headroom bytes reserved at the front of each buffer inside a chunk ahead of metadata and
+       packet data (default ``0``). Frame data following headroom and Tx metadata is aligned to
+       cache-line size.
+
+   * - <Class>MemNumRxChunks (Integer)
+     - Number of UMEM chunks dimensioned for Rx (``0`` = default ``4096``). Together with
+       ``MemNumTxChunks`` it sets the size of the UMEM; it does not reserve particular chunks for
+       Rx.
+
+   * - <Class>MemNumTxChunks (Integer)
+     - Number of UMEM chunks dimensioned for Tx (``0`` = default ``4096``).
+       Together with ``MemNumRxChunks`` it sets the size of the UMEM; it does not reserve
+       particular chunks for Tx.
 
    * - <Class>SecurityMode (String)
      - One of ``None``, ``AO`` (Authentication only), ``AE`` (Authentication and Encryption).
@@ -316,7 +366,11 @@ The possible traffic classes are:
        FrameLength, Queues, Priorities, CPUs, Interface, IgnoreRxErrors)
      - All
 
-   * - XDP options (Xdp*, TxTimeStampEnabled) and ``SocketType: AF_XDP``
+   * - Memory reservation and ring sizing (XdpUnalignedMode, XdpNum*Descs, Mem*)
+     - TsnHigh, TsnLow, Rtc, GenericL2 (with ``SocketType: AF_XDP``)
+
+   * - XDP options (XdpSkbMode, XdpZcMode, XdpWakeupMode, XdpBusyPollMode, TxTimeStampEnabled) and
+       ``SocketType: AF_XDP``
      - TsnHigh, TsnLow, Rtc, Rta, GenericL2
 
    * - Tx Launch Time (TxTimeEnabled, TxTimeOffsetNS)

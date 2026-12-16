@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /*
  * Copyright (C) 2020-2026 Linutronix GmbH
+ * Copyright (C) 2026 Intel Corporation
  * Author Kurt Kanzenbach <kurt@linutronix.de>
+ * Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
  */
 
 #ifndef _CONFIG_H_
@@ -29,6 +31,7 @@ enum config_value_type {
 	CONFIG_TYPE_INT,
 	CONFIG_TYPE_ULONG,
 	CONFIG_TYPE_SIZE,
+	CONFIG_TYPE_MEM_SIZE,
 	CONFIG_TYPE_TIME,
 	CONFIG_TYPE_STRING,
 	CONFIG_TYPE_PAYLOAD,
@@ -51,6 +54,12 @@ enum config_value_type {
 #define TC_TSN (BIT(TSN_HIGH_FRAME_TYPE) | BIT(TSN_LOW_FRAME_TYPE))
 #define TC_UDP (BIT(UDP_HIGH_FRAME_TYPE) | BIT(UDP_LOW_FRAME_TYPE))
 #define TC_PROFINET (TC_TSN | BIT(RTC_FRAME_TYPE) | BIT(RTA_FRAME_TYPE))
+
+/*
+ * Real-time traffic classes.
+ * TODO: Review if TC_RT and stat_frame_type_is_real_time() should handle EtherCAT explicitly.
+ */
+#define TC_RT (TC_TSN | BIT(RTC_FRAME_TYPE) | BIT(GENERICL2_FRAME_TYPE))
 
 /* Traffic classes with XDP */
 #define TC_XDP (TC_PROFINET | BIT(GENERICL2_FRAME_TYPE))
@@ -146,11 +155,23 @@ struct traffic_class_config {
 	bool xdp_zc_mode;
 	bool xdp_wakeup_mode;
 	bool xdp_busy_poll_mode;
+	bool xdp_unaligned_mode;
+	size_t xdp_num_rx_descs;
+	size_t xdp_num_tx_descs;
+	size_t xdp_num_fill_descs;
+	size_t xdp_num_comp_descs;
 	bool tx_time_enabled;
 	bool tx_hwtstamp_enabled;
 	bool ignore_rx_errors;
 	uint64_t tx_time_offset_ns;
 	uint64_t burst_period_ns;
+
+	/* RT UMEM memory reservation settings */
+	size_t mem_chunk_size;
+	size_t mem_chunk_alignment;
+	size_t mem_buffer_headroom;
+	size_t mem_num_rx_chunks;
+	size_t mem_num_tx_chunks;
 
 	/* Traffic class settings */
 	unsigned int ether_type;

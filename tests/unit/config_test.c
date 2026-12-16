@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause
 /*
  * Copyright (C) 2026 Linutronix GmbH
+ * Copyright (C) 2026 Intel Corporation
+ * Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
  */
 
 #include <errno.h>
@@ -326,6 +328,37 @@ static void test_type_non_xdp_socket_type(void __unused **state)
 	assert_int_equal(load_config("DcpSocketType: AF_PACKET\n"), 0);
 	assert_int_equal(conf->socket_type, SOCKET_TYPE_AF_PACKET);
 }
+
+static void test_type_mem_options(void __unused **state)
+{
+	const struct traffic_class_config *conf = &app_config.classes[TSN_HIGH_FRAME_TYPE];
+
+	/* Without XdpUnalignedMode, non-default chunk alignment stays aligned. */
+	assert_int_equal(load_config("TsnHighMemChunkSize: 2K\n"
+				     "TsnHighMemChunkAlignment: 4K\n"
+				     "TsnHighMemBufferHeadroom: 64\n"
+				     "TsnHighMemNumRxChunks: 512\n"
+				     "TsnHighMemNumTxChunks: 256\n"
+				     "TsnHighXdpNumRxDescs: 512\n"
+				     "TsnHighXdpNumTxDescs: 256\n"
+				     "TsnHighXdpNumFillDescs: 256\n"
+				     "TsnHighXdpNumCompDescs: 128\n"),
+			 0);
+	assert_false(conf->xdp_unaligned_mode);
+	assert_int_equal(conf->mem_chunk_size, 2048);
+	assert_int_equal(conf->mem_chunk_alignment, 4096);
+	assert_int_equal(conf->mem_buffer_headroom, 64);
+	assert_int_equal(conf->mem_num_rx_chunks, 512);
+	assert_int_equal(conf->mem_num_tx_chunks, 256);
+	assert_int_equal(conf->xdp_num_rx_descs, 512);
+	assert_int_equal(conf->xdp_num_tx_descs, 256);
+	assert_int_equal(conf->xdp_num_fill_descs, 256);
+	assert_int_equal(conf->xdp_num_comp_descs, 128);
+
+	assert_int_equal(load_config("TsnHighXdpUnalignedMode: true\n"), 0);
+	assert_true(conf->xdp_unaligned_mode);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Invalid values - one test per data type                                   */
 /* ------------------------------------------------------------------------- */
@@ -414,6 +447,105 @@ static void test_invalid_socket_type(void __unused **state)
 	assert_int_equal(load_config("TsnHighSocketType: bogus\n"), -EINVAL);
 	assert_int_equal(load_config("TsnHighSocketType: DPDK\n"), 0);
 	assert_false(config_sanity_check(false));
+}
+
+/* Every option type has to print: the defaults set all of them, including the size options. */
+static void test_print_values(void __unused **state)
+{
+	assert_int_equal(config_set_defaults(false), 0);
+	config_print_values();
+}
+
+static void test_leading_whitespace_in_numbers(void __unused **state)
+{
+	const struct traffic_class_config *conf = &app_config.classes[TSN_HIGH_FRAME_TYPE];
+
+	/* Quoted YAML scalars keep a leading tab or space: it is skipped, a minus sign behind it is
+	 * still rejected (strtoull() would wrap it around). */
+	assert_int_equal(load_config("TsnHighMemChunkSize: \"\t2048\"\n"), 0);
+	assert_int_equal(conf->mem_chunk_size, 2048);
+	assert_int_equal(load_config("TsnHighMemChunkSize: \" \t 4096\"\n"), 0);
+	assert_int_equal(conf->mem_chunk_size, 4096);
+	assert_int_equal(load_config("TsnHighMemChunkSize: \"\t-2048\"\n"), -EINVAL);
+	assert_int_equal(load_config("TsnHighMemChunkSize: \" -2048\"\n"), -EINVAL);
+
+	assert_int_equal(load_config("TsnHighRxWorkloadSkipCount: \"\t77\"\n"), 0);
+	assert_int_equal(conf->rx_workload_skip_count, 77);
+	assert_int_equal(load_config("TsnHighRxWorkloadSkipCount: \" \t5\"\n"), 0);
+	assert_int_equal(conf->rx_workload_skip_count, 5);
+	assert_int_equal(load_config("TsnHighRxWorkloadSkipCount: \"\t-5\"\n"), -EINVAL);
+	assert_int_equal(load_config("TsnHighRxWorkloadSkipCount: \" -5\"\n"), -EINVAL);
+}
+
+static void test_invalid_mem_options(void __unused **state)
+{
+	assert_int_equal(load_config("TsnHighMemChunkSize: -2048\n"), -EINVAL);
+	assert_int_equal(load_config("TsnHighMemChunkSize: 2X\n"), -EINVAL);
+	assert_int_equal(load_config("TsnHighMemBufferAlignment: 64\n"), -ENOENT);
+	assert_int_equal(load_config("TsnHighMaxBatchSize: 64\n"), -ENOENT);
+	assert_int_equal(load_config("TsnHighMemRxRingSize: 512\n"), -ENOENT);
+	assert_int_equal(load_config("DcpMemChunkSize: 2048\n"), -ENOENT);
+	assert_int_equal(load_config("UdpHighMemChunkSize: 2048\n"), -ENOENT);
+}
+
+static int load_opt(const char *cls, const char *opt, const char *val)
+{
+	char yaml[160];
+
+	snprintf(yaml, sizeof(yaml), "%s%s: %s\n", cls, opt, val);
+	return load_config(yaml);
+}
+
+static void fresh(bool mirror, const char *cls)
+{
+	teardown(NULL);
+	setup(NULL);
+	assert_int_equal(config_set_defaults(mirror), 0);
+	if (!strcmp(cls, "GenericL2"))
+		assert_int_equal(load_opt(cls, "SocketType", "AF_XDP"), 0);
+	assert_true(config_sanity_check(mirror));
+}
+
+static void test_mem_negative_sizes_rejected(void __unused **state)
+{
+	/* strtoull() wraps negative numbers: they must be rejected by the parser. */
+	fresh(false, "TsnHigh");
+	assert_int_equal(load_opt("TsnHigh", "XdpNumRxDescs", "-1"), -EINVAL);
+	assert_int_equal(load_opt("TsnHigh", "MemNumRxChunks", "-1"), -EINVAL);
+	assert_int_equal(load_opt("TsnHigh", "MemNumTxChunks", "\" -8\""), -EINVAL);
+	assert_int_equal(load_opt("TsnHigh", "NumFramesPerCycle", "-1"), -EINVAL);
+	assert_int_equal(load_opt("TsnHigh", "FrameLength", "-128"), -EINVAL);
+	assert_true(config_sanity_check(false));
+	teardown(NULL);
+	setup(NULL);
+}
+
+static void test_mem_size_parser(void __unused **state)
+{
+	const struct traffic_class_config *conf = &app_config.classes[TSN_HIGH_FRAME_TYPE];
+	static const struct {
+		const char *s;
+		size_t v;
+	} ok[] = {{"2k", 2048},          {"2KB", 2048},
+		  {"2kiB", 2048},        {"1M", 1048576},
+		  {"1mb", 1048576},      {"1MiB", 1048576},
+		  {"\" 2048\"", 2048},   {"0", 0},
+		  {"+64", 64},           {"1G", 1073741824UL},
+		  {"1gb", 1073741824UL}, {"1GiB", 1073741824UL}};
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(ok); i++) {
+		assert_int_equal(load_opt("TsnHigh", "MemChunkSize", ok[i].s), 0);
+		assert_int_equal(conf->mem_chunk_size, ok[i].v);
+	}
+
+	assert_int_equal(load_opt("TsnHigh", "MemChunkSize", "K"), -EINVAL);
+	assert_int_equal(load_opt("TsnHigh", "MemChunkSize", "2 K"), -EINVAL);
+	assert_int_equal(load_opt("TsnHigh", "MemChunkSize", "\" -2048\""), -EINVAL);
+	assert_int_equal(load_opt("TsnHigh", "MemChunkSize", "99999999999999999999"), -EINVAL);
+	assert_int_equal(load_opt("TsnHigh", "MemChunkSize", "18446744073709551615K"), -EINVAL);
+	assert_int_equal(load_opt("TsnHigh", "MemChunkSize", "17592186044416G"),
+			 -EINVAL); /* 2^44 G */
 }
 
 /* ------------------------------------------------------------------------- */
@@ -572,6 +704,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_type_protocol_type, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_type_socket_type, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_type_non_xdp_socket_type, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_type_mem_options, setup, teardown),
 
 		/* Invalid values */
 		cmocka_unit_test_setup_teardown(test_invalid_bool, setup, teardown),
@@ -587,6 +720,12 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_invalid_protocol_type, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_invalid_log_level, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_invalid_socket_type, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_leading_whitespace_in_numbers, setup,
+						teardown),
+		cmocka_unit_test_setup_teardown(test_print_values, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_invalid_mem_options, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_negative_sizes_rejected, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_size_parser, setup, teardown),
 
 		/* Structural / file level errors */
 		cmocka_unit_test_setup_teardown(test_unknown_global_option, setup, teardown),

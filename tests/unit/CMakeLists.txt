@@ -26,7 +26,8 @@ add_test(NAME ring_buffer_test COMMAND ring_buffer_test)
 
 add_executable(config_test
   config_test.c
-  ${CMAKE_SOURCE_DIR}/src/config.c)
+  ${CMAKE_SOURCE_DIR}/src/config.c
+  ${CMAKE_SOURCE_DIR}/src/mem.c)
 
 target_compile_options(config_test PRIVATE -Wall -Wextra -Wno-sign-compare -Wshadow -std=gnu99 -Wvla -Wmissing-prototypes)
 target_compile_definitions(config_test PRIVATE -D_GNU_SOURCE)
