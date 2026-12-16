@@ -3,10 +3,12 @@
  * Copyright (C) 2026 Linutronix GmbH
  */
 
+#include <errno.h>
 #include <getopt.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include <sys/mman.h>
 
@@ -29,6 +31,13 @@
 #include "udp_thread.h"
 #include "utils.h"
 
+/*
+ * Once all Tx chains have sent ApplicationSamples cycles, wait at least ten cycles or 100ms before
+ * stopping.
+ */
+#define TB_DRAIN_CYCLES 10
+#define TB_DRAIN_MIN_NS 100000000LL
+
 static struct option long_options[] = {
 	{"config", required_argument, NULL, 'c'},
 	{"help", no_argument, NULL, 'h'},
@@ -41,21 +50,55 @@ static struct log_json_thread_context *log_json_thread;
 static struct log_thread_context *log_thread;
 static struct thread_context *g2_threads;
 static struct thread_context *threads;
+static int tx_chains_active;
 
-static void term_handler(int __unused sig)
+static void tb_stop_threads(void)
 {
-	int i;
-
-	printf("Stopping all application threads...\n");
-
-	print_stop = 1;
-
 	if (g2_threads)
 		g2_threads->stop = 1;
 
 	if (threads)
-		for (i = 0; i < NUM_PN_THREAD_TYPES; i++)
+		for (int i = 0; i < NUM_PN_THREAD_TYPES; i++)
 			threads[i].stop = 1;
+}
+
+/* Wake up the main thread, which stops the application. */
+void tb_stop(void)
+{
+	thread_stop(&print_stop);
+}
+
+/* Called by the head of each Tx chain once it has sent ApplicationSamples cycles. */
+void tb_samples_done(void)
+{
+	if (!__atomic_sub_fetch(&tx_chains_active, 1, __ATOMIC_ACQ_REL))
+		tb_stop();
+}
+
+/* Wait for the last frames to be received and for the Tx completions before stopping. */
+static void tb_samples_drain(void)
+{
+	int64_t drain_ns = TB_DRAIN_CYCLES * app_config.application_base_cycle_time_ns;
+	struct timespec deadline;
+
+	if (!app_config.application_samples || __atomic_load_n(&tx_chains_active, __ATOMIC_ACQUIRE))
+		return;
+
+	if (drain_ns < TB_DRAIN_MIN_NS)
+		drain_ns = TB_DRAIN_MIN_NS;
+
+	clock_gettime(CLOCK_MONOTONIC, &deadline);
+	increment_period(&deadline, drain_ns);
+	while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL) == EINTR)
+		;
+}
+
+static void term_handler(int __unused sig)
+{
+	printf("Stopping all application threads...\n");
+
+	print_stop = 1;
+	tb_stop_threads();
 }
 
 static void reset_stats_handler(int __unused sig)
@@ -208,17 +251,6 @@ void tb_startup(int argc, char *argv[], struct tb_startup_mode *mode)
 		exit(EXIT_FAILURE);
 	}
 
-	g2_threads = calloc(1, sizeof(struct thread_context));
-	if (!g2_threads) {
-		fprintf(stderr, "Failed to allocate Generic L2 Threads!\n");
-		exit(EXIT_FAILURE);
-	}
-	ret = generic_l2_threads_create(g2_threads);
-	if (ret) {
-		fprintf(stderr, "Failed to create and start Generic L2 Threads!\n");
-		exit(EXIT_FAILURE);
-	}
-
 	threads = calloc(NUM_PN_THREAD_TYPES, sizeof(struct thread_context));
 	if (!threads) {
 		fprintf(stderr, "Failed to allocate PN threads!\n");
@@ -227,6 +259,22 @@ void tb_startup(int argc, char *argv[], struct tb_startup_mode *mode)
 
 	if (link_pn_threads(threads)) {
 		fprintf(stderr, "Failed to determine PN traffic classes order!\n");
+		exit(EXIT_FAILURE);
+	}
+
+	/* Tx chains: PROFINET and GenericL2 */
+	tx_chains_active = config_is_tc_active(GENERICL2_FRAME_TYPE);
+	for (int i = 0; i < NUM_PN_THREAD_TYPES; i++)
+		tx_chains_active += threads[i].is_first;
+
+	g2_threads = calloc(1, sizeof(struct thread_context));
+	if (!g2_threads) {
+		fprintf(stderr, "Failed to allocate Generic L2 Threads!\n");
+		exit(EXIT_FAILURE);
+	}
+	ret = generic_l2_threads_create(g2_threads);
+	if (ret) {
+		fprintf(stderr, "Failed to create and start Generic L2 Threads!\n");
 		exit(EXIT_FAILURE);
 	}
 
@@ -279,6 +327,9 @@ void tb_startup(int argc, char *argv[], struct tb_startup_mode *mode)
 	}
 
 	print_stats();
+
+	tb_samples_drain();
+	tb_stop_threads();
 
 	tsn_high_threads_wait_for_finish(&threads[TSN_HIGH_THREAD]);
 	tsn_low_threads_wait_for_finish(&threads[TSN_LOW_THREAD]);

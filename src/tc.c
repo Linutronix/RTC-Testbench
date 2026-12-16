@@ -27,6 +27,7 @@
 #include "profinet.h"
 #include "security.h"
 #include "stat.h"
+#include "tb.h"
 #include "tc.h"
 #include "thread.h"
 #include "tx_time.h"
@@ -121,6 +122,60 @@ static void tc_rx_done(struct thread_context *ctx, unsigned int received)
 	}
 }
 
+struct tc_samples {
+	uint64_t tx_frames;   /* Frames transmitted so far */
+	uint64_t idle_cycles; /* Cycles without Tx since the first transmitted frame */
+	bool done;            /* All samples sent */
+};
+
+/*
+ * ApplicationSamples limits the number of cycles to transmit. The head of each Tx chain, i.e., the
+ * first PROFINET traffic class and GenericL2, counts the frames it transmits. Counting frames
+ * instead of cycles skips idle cycles, e.g., on mirror until reference starts. Once all samples
+ * are sent, the reference stops transmitting and signaling the next traffic class. Thereby, the
+ * whole chain stops transmitting. The mirror keeps mirroring late frames until it is stopped.
+ *
+ * The mirror only transmits what it receives. In case of frame loss, it would wait forever.
+ * Therefore, it is also done after one second, but at least ten cycles, without any frames once
+ * the reference started.
+ */
+static void tc_samples_account(const struct thread_context *ctx, struct tc_samples *samples,
+			       size_t num_frames)
+{
+	const uint64_t cycle_time_ns = app_config.application_base_cycle_time_ns;
+	bool mirror_timeout;
+
+	if (!app_config.application_samples || samples->done ||
+	    !(ctx->is_first || ctx->desc->tx_model == TC_TX_STANDALONE))
+		return;
+
+	if (num_frames) {
+		samples->tx_frames += num_frames;
+		samples->idle_cycles = 0;
+	} else if (samples->tx_frames) {
+		samples->idle_cycles++;
+	}
+
+	mirror_timeout = ctx->conf->rx_mirror_enabled && samples->idle_cycles >= 10 &&
+			 samples->idle_cycles * cycle_time_ns >= NSEC_PER_SEC;
+
+	if (samples->tx_frames / ctx->conf->num_frames_per_cycle < app_config.application_samples &&
+	    !mirror_timeout)
+		return;
+
+	samples->done = true;
+	tb_samples_done();
+}
+
+/* Without all threads, a run limited by ApplicationSamples may never complete. Stop it. */
+static void *tc_thread_failed(void)
+{
+	if (app_config.application_samples)
+		tb_stop();
+
+	return NULL;
+}
+
 static enum tc_tx_wait_result tc_wait_for_tx_cycle(struct thread_context *ctx,
 						   struct timespec *wakeup_time, size_t *num_frames)
 {
@@ -191,14 +246,14 @@ void *tc_tx_gen_thread(void *data)
 		log_message(LOG_LEVEL_ERROR,
 			    "%sTxGen: Failed to calculate thread start time: %s!\n",
 			    ctx->traffic_class, strerror(errno));
-		return NULL;
+		return tc_thread_failed();
 	}
 
 	while (!ctx->stop) {
 		/* Wait until next period */
 		ret = tc_sleep_until(ctx, &wakeup_time, cycle_time_ns);
 		if (ret)
-			return NULL;
+			return tc_thread_failed();
 
 		/* Generate frames */
 		pthread_mutex_lock(mutex);
@@ -432,6 +487,7 @@ void *tc_tx_thread(void *data)
 	struct security_context *security_context = ctx->tx_security_context;
 	unsigned char *received_frames = ctx->rx_frame_data;
 	const bool mirror_enabled = conf->rx_mirror_enabled;
+	struct tc_samples samples = {};
 	uint64_t sequence_counter = 0;
 	struct timespec wakeup_time;
 	uint64_t duration = 0;
@@ -447,7 +503,7 @@ void *tc_tx_thread(void *data)
 		if (ret) {
 			log_message(LOG_LEVEL_ERROR, "%sTx: Failed to get link speed!\n",
 				    ctx->traffic_class);
-			return NULL;
+			return tc_thread_failed();
 		}
 
 		duration = tx_time_get_frame_duration(link_speed, conf->frame_length);
@@ -456,7 +512,7 @@ void *tc_tx_thread(void *data)
 	if (!(BIT(ctx->frame_type) & TC_L3)) {
 		ret = tc_init_l2_destination(ctx);
 		if (ret)
-			return NULL;
+			return tc_thread_failed();
 	}
 
 	tc_initialize_frames(ctx, ctx->tx_frame_data, conf->num_frames_per_cycle, ctx->source,
@@ -468,7 +524,7 @@ void *tc_tx_thread(void *data)
 	if (ret) {
 		log_message(LOG_LEVEL_ERROR, "%sTx: Failed to calculate thread start time: %s!\n",
 			    ctx->traffic_class, strerror(errno));
-		return NULL;
+		return tc_thread_failed();
 	}
 
 	while (!ctx->stop) {
@@ -479,7 +535,11 @@ void *tc_tx_thread(void *data)
 		if (wait == TC_TX_WAIT_STOP)
 			continue;
 		if (wait == TC_TX_WAIT_ERROR)
-			return NULL;
+			return tc_thread_failed();
+
+		/* All samples sent. Stay idle until the application stops. */
+		if (samples.done && !mirror_enabled)
+			continue;
 
 		workload_check_finished(ctx);
 
@@ -509,7 +569,13 @@ void *tc_tx_thread(void *data)
 
 		if (ctx->is_last || ctx->desc->tx_model == TC_TX_STANDALONE)
 			stat_update();
+
+		tc_samples_account(ctx, &samples, num_frames);
 	}
+
+	/* Process Tx completions of the last cycle. */
+	if (config_class_tx_timestamp_enabled(ctx->frame_type))
+		tc_process_tx_completions(ctx, socket_fd);
 
 	return NULL;
 }
@@ -521,6 +587,7 @@ void *tc_xdp_tx_thread(void *data)
 	struct security_context *security_context = ctx->tx_security_context;
 	uint32_t frame_number = XSK_RING_PROD__DEFAULT_NUM_DESCS;
 	const bool mirror_enabled = conf->rx_mirror_enabled;
+	struct tc_samples samples = {};
 	uint64_t sequence_counter = 0;
 	struct timespec wakeup_time;
 	unsigned char *frame_data;
@@ -538,7 +605,7 @@ void *tc_xdp_tx_thread(void *data)
 	if (ret) {
 		log_message(LOG_LEVEL_ERROR, "%sTx: Failed to get link speed!\n",
 			    ctx->traffic_class);
-		return NULL;
+		return tc_thread_failed();
 	}
 
 	duration = tx_time_get_frame_duration(link_speed, conf->frame_length);
@@ -557,7 +624,7 @@ void *tc_xdp_tx_thread(void *data)
 	if (ret) {
 		log_message(LOG_LEVEL_ERROR, "%sTx: Failed to calculate thread start time: %s!\n",
 			    ctx->traffic_class, strerror(errno));
-		return NULL;
+		return tc_thread_failed();
 	}
 
 	while (!ctx->stop) {
@@ -568,7 +635,11 @@ void *tc_xdp_tx_thread(void *data)
 		if (wait == TC_TX_WAIT_STOP)
 			continue;
 		if (wait == TC_TX_WAIT_ERROR)
-			return NULL;
+			return tc_thread_failed();
+
+		/* All samples sent. Stay idle until the application stops. */
+		if (samples.done && !mirror_enabled)
+			continue;
 
 		workload_check_finished(ctx);
 
@@ -608,13 +679,22 @@ void *tc_xdp_tx_thread(void *data)
 			xdp_complete_tx(xsk);
 
 			pthread_mutex_unlock(&ctx->xdp_data_mutex);
+
+			num_frames = received;
 		}
 
 		tc_signal_next(ctx);
 
 		if (ctx->is_last || ctx->desc->tx_model == TC_TX_STANDALONE)
 			stat_update();
+
+		tc_samples_account(ctx, &samples, num_frames);
 	}
+
+	/* Process Tx completions of the last cycle. */
+	pthread_mutex_lock(&ctx->xdp_data_mutex);
+	xdp_complete_tx_only(xsk);
+	pthread_mutex_unlock(&ctx->xdp_data_mutex);
 
 	return NULL;
 }
@@ -650,7 +730,7 @@ void *tc_rx_thread(void *data)
 	if (ret) {
 		log_message(LOG_LEVEL_ERROR, "%sRx: Failed to calculate thread start time: %s!\n",
 			    ctx->traffic_class, strerror(errno));
-		return NULL;
+		return tc_thread_failed();
 	}
 
 	while (!ctx->stop) {
@@ -666,7 +746,7 @@ void *tc_rx_thread(void *data)
 		/* Wait until next period. */
 		ret = tc_sleep_until(ctx, &wakeup_time, cycle_time_ns);
 		if (ret)
-			return NULL;
+			return tc_thread_failed();
 
 		receive_deadline = ts_to_ns(&wakeup_time) + rx_window_ns;
 
@@ -709,14 +789,14 @@ void *tc_xdp_rx_thread(void *data)
 	if (ret) {
 		log_message(LOG_LEVEL_ERROR, "%sRx: Failed to calculate thread start time: %s!\n",
 			    ctx->traffic_class, strerror(errno));
-		return NULL;
+		return tc_thread_failed();
 	}
 
 	ret = get_interface_link_speed(conf->interface, &link_speed);
 	if (ret) {
 		log_message(LOG_LEVEL_ERROR, "%sRx: Failed to get link speed!\n",
 			    ctx->traffic_class);
-		return NULL;
+		return tc_thread_failed();
 	}
 
 	duration = tx_time_get_frame_duration(link_speed, conf->frame_length);
@@ -734,7 +814,7 @@ void *tc_xdp_rx_thread(void *data)
 		/* Wait until next period */
 		ret = tc_sleep_until(ctx, &wakeup_time, cycle_time_ns);
 		if (ret)
-			return NULL;
+			return tc_thread_failed();
 
 		receive_deadline = ts_to_ns(&wakeup_time) + rx_window_ns;
 

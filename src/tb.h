@@ -18,5 +18,7 @@ struct tb_startup_mode {
 };
 
 void tb_startup(int argc, char *argv[], struct tb_startup_mode *mode);
+void tb_samples_done(void);
+void tb_stop(void);
 
 #endif /* TB_H */
