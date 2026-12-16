@@ -67,6 +67,24 @@ struct xdp_socket {
 	size_t num_comp_descs;
 };
 
+struct xdp_config {
+	const char *interface;
+	const char *xdp_program;
+	int queue;
+	bool skb_mode;
+	bool zero_copy_mode;
+	bool wakeup_mode;
+	bool busy_poll_mode;
+	bool tx_time_mode;
+	bool tx_hwtstamp_mode;
+	bool unaligned_chunks;
+	size_t num_rx_descs;
+	size_t num_tx_descs;
+	size_t num_fill_descs;
+	size_t num_comp_descs;
+	struct mem_pool_config mem_cfg;
+};
+
 struct xdp_tx_time {
 	const char *traffic_class;
 	uint64_t sequence_counter_begin;
@@ -91,12 +109,7 @@ struct xdp_gen_config {
 	enum protocol_type protocol_type;
 };
 
-struct xdp_socket *xdp_open_socket(const char *interface, const char *xdp_program, int queue,
-				   bool skb_mode, bool zero_copy_mode, bool wakeup_mode,
-				   bool busy_poll_mode, bool tx_time_mode, bool tx_hwtstamp_mode,
-				   bool unaligned_chunks, size_t num_rx_descs, size_t num_tx_descs,
-				   size_t num_fill_descs, size_t num_comp_descs,
-				   const struct mem_pool_config *mem_cfg);
+struct xdp_socket *xdp_open_socket(const struct xdp_config *cfg);
 void xdp_close_socket(struct xdp_socket *xsk, const char *interface, bool skb_mode);
 void xdp_complete_tx_only(struct xdp_socket *xsk);
 void xdp_complete_tx(struct xdp_socket *xsk);

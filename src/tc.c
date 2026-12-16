@@ -833,27 +833,38 @@ int tc_threads_create(struct thread_context *ctx)
 
 	/* For XDP a AF_XDP socket is allocated. Otherwise a Linux raw socket is used. */
 	if (conf->socket_type == SOCKET_TYPE_AF_XDP) {
-		struct mem_pool_config pool_cfg;
 		struct xdp_mem_config mem_cfg;
+		struct xdp_config xdp_cfg;
 
 		config_resolve_xdp_mem(conf, &mem_cfg);
-		pool_cfg = (struct mem_pool_config){
-			.num_rx_chunks = mem_cfg.num_rx_chunks,
-			.num_tx_chunks = mem_cfg.num_tx_chunks,
-			.chunk_size = mem_cfg.chunk_size,
-			.chunk_alignment = mem_cfg.chunk_alignment,
-			.buffer_headroom = mem_cfg.buffer_headroom,
-			.tx_metadata_len = mem_cfg.tx_metadata_len,
+		xdp_cfg = (struct xdp_config){
+			.interface = conf->interface,
+			.xdp_program = app_config.application_xdp_program,
+			.queue = conf->rx_queue,
+			.skb_mode = conf->xdp_skb_mode,
+			.zero_copy_mode = conf->xdp_zc_mode,
+			.wakeup_mode = conf->xdp_wakeup_mode,
+			.busy_poll_mode = conf->xdp_busy_poll_mode,
+			.tx_time_mode = conf->tx_time_enabled,
+			.tx_hwtstamp_mode = conf->tx_hwtstamp_enabled,
+			.unaligned_chunks = mem_cfg.unaligned_chunks,
+			.num_rx_descs = mem_cfg.xdp_num_rx_descs,
+			.num_tx_descs = mem_cfg.xdp_num_tx_descs,
+			.num_fill_descs = mem_cfg.xdp_num_fill_descs,
+			.num_comp_descs = mem_cfg.xdp_num_comp_descs,
+			.mem_cfg =
+				{
+					.num_rx_chunks = mem_cfg.num_rx_chunks,
+					.num_tx_chunks = mem_cfg.num_tx_chunks,
+					.chunk_size = mem_cfg.chunk_size,
+					.chunk_alignment = mem_cfg.chunk_alignment,
+					.buffer_headroom = mem_cfg.buffer_headroom,
+					.tx_metadata_len = mem_cfg.tx_metadata_len,
+				},
 		};
 
 		ctx->socket_fd = 0;
-		ctx->xsk = xdp_open_socket(conf->interface, app_config.application_xdp_program,
-					   conf->rx_queue, conf->xdp_skb_mode, conf->xdp_zc_mode,
-					   conf->xdp_wakeup_mode, conf->xdp_busy_poll_mode,
-					   conf->tx_time_enabled, conf->tx_hwtstamp_enabled,
-					   mem_cfg.unaligned_chunks, mem_cfg.xdp_num_rx_descs,
-					   mem_cfg.xdp_num_tx_descs, mem_cfg.xdp_num_fill_descs,
-					   mem_cfg.xdp_num_comp_descs, &pool_cfg);
+		ctx->xsk = xdp_open_socket(&xdp_cfg);
 		if (!ctx->xsk) {
 			fprintf(stderr, "Failed to create %s Xdp socket!\n", ctx->traffic_class);
 			ret = -ENOMEM;
