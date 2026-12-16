@@ -108,3 +108,24 @@ target_include_directories(utils_test PRIVATE
 target_link_libraries(utils_test ${CMOCKA_LIBRARIES})
 
 add_test(NAME utils_test COMMAND utils_test)
+
+add_executable(xdp_test
+  xdp_test.c
+  ${CMAKE_SOURCE_DIR}/src/xdp.c
+  ${CMAKE_SOURCE_DIR}/src/mem.c)
+
+# xdp.c runs against a fake libxdp / libbpf / kernel defined in the test, nothing of them is linked.
+target_compile_options(xdp_test PRIVATE -Wall -Wextra -Wno-sign-compare -Wshadow -std=gnu99 -Wvla -Wmissing-prototypes)
+target_compile_definitions(xdp_test PRIVATE -D_GNU_SOURCE)
+
+target_include_directories(xdp_test PRIVATE
+  ${CMAKE_SOURCE_DIR}/src
+  ${PROJECT_BINARY_DIR}
+  ${CMOCKA_INCLUDE_DIRS}
+  ${LIBBPF_INCLUDE_DIRS}
+  ${LIBXDP_INCLUDE_DIRS}
+  ${LIBCRYPTO_INCLUDE_DIRS})
+
+target_link_libraries(xdp_test ${CMOCKA_LIBRARIES})
+
+add_test(NAME xdp_test COMMAND xdp_test)
