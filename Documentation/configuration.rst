@@ -440,7 +440,32 @@ settings and the defaults derived from the chunk counts):
 - ``FrameLength`` plus the 256 bytes of XDP headroom plus ``MemBufferHeadroom`` has to fit into a
   chunk. With ``TxTimeEnabled`` or ``TxTimeStampEnabled`` the 24 bytes of Tx metadata are added to
   the Tx headroom; frames start at the next multiple of 64 bytes. On Rx the frame starts at
-  ``256 + MemBufferHeadroom``, which is not rounded.
+  ``256 + MemBufferHeadroom``, which is not rounded. The Rx and the Tx buffer of a chunk are laid
+  out differently:
+
+  .. code-block:: text
+
+     Rx chunk                              Tx chunk
+     +-----------------------------+ 0     +-----------------------------+ 0
+     | Headroom                    |       | Headroom                    |
+     |   MemBufferHeadroom, then   |       |   MemBufferHeadroom, then   |
+     |   the 256 bytes of XDP      |       |   padding to align the Data |
+     |   headroom up to Metadata   |       +-----------------------------+
+     +-----------------------------+       | Metadata                    |
+     | Metadata                    |       |   xsk_tx_metadata, 24 bytes |
+     |   xdp_meta, 24 bytes        |       |   (only with TxTimeEnabled  |
+     |   (RX_TIMESTAMP build)      |       |   or TxTimeStampEnabled)    |
+     +-----------------------------+       +-----------------------------+ tx_data_offset
+     | Data                        |       | Data                        |
+     |   frame, up to the end of   |       |   frame, up to the end of   |
+     |   the chunk                 |       |   the chunk                 |
+     +-----------------------------+       +-----------------------------+
+     MemChunkSize                          MemChunkSize
+
+  ``tx_data_offset`` is the next multiple of 64 bytes of ``MemBufferHeadroom`` plus the Tx
+  metadata. A chunk is laid out according to its use: the mirror does not fill Tx chunks of its
+  own, it transmits the received frames in place and writes the Tx metadata over the Rx metadata,
+  in front of the frame.
 - The four ring sizes are powers of 2 not exceeding 32 bits. The Fill ring cannot be larger than
   ``MemNumRxChunks``.
 - All rings (Rx, Tx, Fill, Completion) and ``MemNumRxChunks`` have to hold at least
@@ -452,6 +477,9 @@ settings and the defaults derived from the chunk counts):
   largest power of 2 not exceeding ``MemNumTxChunks``, and ``XdpNumCompDescs`` follows it. Because
   ``MemNumTxChunks`` defaults to ``4096``, an ``XdpNumTxDescs`` above ``4096`` needs a
   ``MemNumTxChunks`` of its own.
+
+The options apply to the zero-copy, the copy and the skb (generic XDP) modes alike; in the last two
+the kernel copies frames into and out of the chunks of the same UMEM.
 
 Network interface configuration
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
