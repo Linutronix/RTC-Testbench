@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "app_config.h"
 #ifdef WITH_MQTT
@@ -43,7 +44,11 @@ void log_mqtt_thread_free(struct log_mqtt_thread_context *thread_context)
 #pragma GCC diagnostic pop
 #else
 
+/* Wait up to one second on stop for the broker to acknowledge outstanding messages. */
+#define LOG_MQTT_STOP_TIMEOUT_MS 1000
+
 static struct statistics statistics_per_period[NUM_FRAME_TYPES];
+static int inflight_messages;
 
 static void log_mqtt_add_traffic_class(struct mosquitto *mosq, const char *mqtt_base_topic_name,
 				       enum stat_frame_type frame_type, struct statistics *stat)
@@ -66,6 +71,15 @@ static void log_mqtt_add_traffic_class(struct mosquitto *mosq, const char *mqtt_
 				       2, false);
 	if (result_pub != MOSQ_ERR_SUCCESS)
 		fprintf(stderr, "MQTT: Error publishing: %s\n", mosquitto_strerror(result_pub));
+	else
+		__atomic_add_fetch(&inflight_messages, 1, __ATOMIC_RELAXED);
+}
+
+/* Called by the mosquitto network thread once the broker acknowledged a message. */
+static void log_mqtt_on_publish(struct mosquitto __unused *mosq, void __unused *obj,
+				int __unused mid)
+{
+	__atomic_sub_fetch(&inflight_messages, 1, __ATOMIC_RELAXED);
 }
 
 /* Publish the statistics of the last period, if not published already. */
@@ -113,6 +127,7 @@ static void *log_mqtt_thread_routine(void *data)
 	}
 
 	mosquitto_connect_callback_set(mqtt_context->mosq, log_mqtt_on_connect);
+	mosquitto_publish_callback_set(mqtt_context->mosq, log_mqtt_on_publish);
 
 	ret = mosquitto_loop_start(mqtt_context->mosq);
 	if (ret != MOSQ_ERR_SUCCESS) {
@@ -140,6 +155,16 @@ static void *log_mqtt_thread_routine(void *data)
 	/* All Tx and Rx threads are done. Publish the last, incomplete period as well. */
 	stat_flush_per_period();
 	log_mqtt_publish(mqtt_context);
+
+	/*
+	 * mosquitto_destroy() cancels the network thread. Wait for the outstanding messages to be
+	 * delivered first. Otherwise, the last messages are lost.
+	 */
+	for (int i = 0; i < LOG_MQTT_STOP_TIMEOUT_MS; i++) {
+		if (__atomic_load_n(&inflight_messages, __ATOMIC_RELAXED) <= 0)
+			break;
+		usleep(1000);
+	}
 
 err_mqtt_outof_memory:
 err_mqtt_connect:
