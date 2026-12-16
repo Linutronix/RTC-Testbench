@@ -19,6 +19,5 @@ struct log_mqtt_thread_context {
 struct log_mqtt_thread_context *log_mqtt_thread_create(void);
 void log_mqtt_thread_stop(struct log_mqtt_thread_context *thread_context);
 void log_mqtt_thread_free(struct log_mqtt_thread_context *thread_context);
-void log_mqtt_thread_wait_for_finish(struct log_mqtt_thread_context *thread_context);
 
 #endif /* _LOG_MQTT_H_ */

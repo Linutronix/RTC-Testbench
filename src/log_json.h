@@ -21,6 +21,5 @@ struct log_json_thread_context {
 struct log_json_thread_context *log_json_thread_create(void);
 void log_json_thread_stop(struct log_json_thread_context *ctx);
 void log_json_thread_free(struct log_json_thread_context *ctx);
-void log_json_thread_wait_for_finish(struct log_json_thread_context *ctx);
 
 #endif /* _LOG_JSON_H_ */

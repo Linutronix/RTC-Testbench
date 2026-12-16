@@ -39,6 +39,7 @@ static pthread_mutex_t global_statistics_mutex;
  */
 static struct statistics statistics_per_period[NUM_FRAME_TYPES];
 static struct statistics statistics_per_period_for_log[NUM_FRAME_TYPES];
+static bool statistics_per_period_pending;
 
 struct round_trip_context round_trip_contexts[NUM_FRAME_TYPES];
 static uint64_t rtt_expected_rt_limit;
@@ -167,10 +168,37 @@ void stat_free(void)
 }
 
 /*
+ * Copy global_statistics to global_statistics_for_log. Called once per stats collection interval
+ * and once more on shutdown after all Tx and Rx threads have been stopped.
+ */
+void stat_flush(void)
+{
+	pthread_mutex_lock(&global_statistics_mutex);
+	memcpy(&global_statistics_for_log, &global_statistics, sizeof(global_statistics));
+	pthread_mutex_unlock(&global_statistics_mutex);
+}
+
+/*
+ * Copy statistics_per_period to statistics_per_period_for_log and start a new period. Called once
+ * per stats collection interval and once more by the MQTT thread on shutdown after all Tx and Rx
+ * threads have been stopped.
+ */
+void stat_flush_per_period(void)
+{
+#if defined(WITH_MQTT)
+	pthread_mutex_lock(&global_statistics_mutex);
+	memcpy(&statistics_per_period_for_log, &statistics_per_period,
+	       sizeof(statistics_per_period));
+	for (int i = 0; i < NUM_FRAME_TYPES; i++)
+		stat_reset(&statistics_per_period[i]);
+	statistics_per_period_pending = true;
+	pthread_mutex_unlock(&global_statistics_mutex);
+#endif
+}
+
+/*
  * This function will be called once per cycle after all Tx threads have been finished. At this
  * point in time no one touches global_statistics, because all networking is done.
- *
- * It copies all *statistics to *statistics_for_log.
  */
 void stat_update(void)
 {
@@ -195,15 +223,8 @@ void stat_update(void)
 		return;
 
 	/* Update stats for logging facilities. */
-	pthread_mutex_lock(&global_statistics_mutex);
-	memcpy(&global_statistics_for_log, &global_statistics, sizeof(global_statistics));
-#if defined(WITH_MQTT)
-	memcpy(&statistics_per_period_for_log, &statistics_per_period,
-	       sizeof(statistics_per_period));
-	for (int i = 0; i < NUM_FRAME_TYPES; i++)
-		stat_reset(&statistics_per_period[i]);
-#endif
-	pthread_mutex_unlock(&global_statistics_mutex);
+	stat_flush();
+	stat_flush_per_period();
 
 	/* Perform reset of global statistics if requested by user. */
 	if (reset_stats) {
@@ -223,14 +244,21 @@ void stat_get_global_stats(struct statistics *stats, size_t len)
 	pthread_mutex_unlock(&global_statistics_mutex);
 }
 
-void stat_get_stats_per_period(struct statistics *stats, size_t len)
+/* Returns true, if the period has not been fetched before. */
+bool stat_get_stats_per_period(struct statistics *stats, size_t len)
 {
+	bool pending;
+
 	if (len < sizeof(statistics_per_period_for_log))
-		return;
+		return false;
 
 	pthread_mutex_lock(&global_statistics_mutex);
 	memcpy(stats, &statistics_per_period_for_log, sizeof(statistics_per_period_for_log));
+	pending = statistics_per_period_pending;
+	statistics_per_period_pending = false;
 	pthread_mutex_unlock(&global_statistics_mutex);
+
+	return pending;
 }
 
 static inline void stat_update_min_max(uint64_t new_value, uint64_t *min, uint64_t *max)

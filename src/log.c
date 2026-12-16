@@ -314,19 +314,21 @@ static void *log_thread_routine(void *data)
 	struct log_thread_context *log_context = data;
 	uint64_t period = app_config.stats_collection_interval_ns;
 	struct timespec time;
+	bool stop;
 	int ret;
 
 	/*
 	 * Write the content of the LogBuffer periodically to disk.  This thread can run with low
 	 * priority to not influence to Application Tasks that much.
 	 */
-	ret = clock_gettime(app_config.application_clock_id, &time);
+	ret = clock_gettime(CLOCK_MONOTONIC, &time);
 	if (ret) {
 		fprintf(stderr, "LOG: clock_gettime() failed: %s!\n", strerror(errno));
 		return NULL;
 	}
 
-	while (!log_context->stop) {
+	/* Once stopped, write one last time to include the final statistics. */
+	do {
 		size_t log_data_len, stat_message_length;
 		char stat_message[4096] = {}, *p;
 		bool success = true;
@@ -334,11 +336,7 @@ static void *log_thread_routine(void *data)
 
 		/* Wait until next period */
 		increment_period(&time, period);
-		ret = clock_nanosleep(app_config.application_clock_id, TIMER_ABSTIME, &time, NULL);
-		if (ret) {
-			pthread_error(ret, "LOG: clock_nanosleep() failed");
-			return NULL;
-		}
+		stop = thread_sleep_until(&time, &log_context->stop);
 
 		/* Get latest statistics data */
 		stat_get_global_stats(global_statistics, sizeof(global_statistics));
@@ -370,7 +368,7 @@ static void *log_thread_routine(void *data)
 			       log_context->file_handle);
 			fflush(log_context->file_handle);
 		}
-	}
+	} while (!stop);
 
 	return NULL;
 }
@@ -417,7 +415,7 @@ void log_thread_stop(struct log_thread_context *thread_context)
 	if (!thread_context)
 		return;
 
-	thread_context->stop = 1;
+	thread_stop(&thread_context->stop);
 	pthread_join(thread_context->log_task_id, NULL);
 }
 
@@ -429,12 +427,4 @@ void log_thread_free(struct log_thread_context *thread_context)
 	free(thread_context->log_data);
 	fclose(thread_context->file_handle);
 	free(thread_context);
-}
-
-void log_thread_wait_for_finish(struct log_thread_context *thread_context)
-{
-	if (!thread_context)
-		return;
-
-	pthread_join(thread_context->log_task_id, NULL);
 }

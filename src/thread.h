@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -103,6 +104,9 @@ int create_rt_thread(pthread_t *task_id, int priority, int cpu_core,
 		     void *(*thread_routine)(void *), void *data, const char *format, ...);
 void init_mutex(pthread_mutex_t *mutex);
 void init_condition_variable(pthread_cond_t *cond_var);
+void init_thread_stop(void);
+bool thread_sleep_until(const struct timespec *wakeup, volatile int *stop);
+void thread_stop(volatile int *stop);
 int link_pn_threads(struct thread_context *pn_threads);
 
 #endif /* _THREAD_H_ */

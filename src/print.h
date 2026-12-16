@@ -8,6 +8,7 @@
 #define PRINT_H
 
 void print_stats(void);
+void print_final_stats(void);
 
 extern volatile int print_stop;
 

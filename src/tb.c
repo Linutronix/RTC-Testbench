@@ -50,15 +50,6 @@ static void term_handler(int __unused sig)
 
 	print_stop = 1;
 
-	if (log_mqtt_thread)
-		log_mqtt_thread->stop = 1;
-
-	if (log_json_thread)
-		log_json_thread->stop = 1;
-
-	if (log_thread)
-		log_thread->stop = 1;
-
 	if (g2_threads)
 		g2_threads->stop = 1;
 
@@ -164,6 +155,8 @@ void tb_startup(int argc, char *argv[], struct tb_startup_mode *mode)
 	configure_cpu_latency();
 
 	setup_signals();
+
+	init_thread_stop();
 
 	ret = log_init();
 	if (ret) {
@@ -296,9 +289,14 @@ void tb_startup(int argc, char *argv[], struct tb_startup_mode *mode)
 	udp_high_threads_wait_for_finish(&threads[UDP_HIGH_THREAD]);
 	udp_low_threads_wait_for_finish(&threads[UDP_LOW_THREAD]);
 	generic_l2_threads_wait_for_finish(g2_threads);
-	log_mqtt_thread_wait_for_finish(log_mqtt_thread);
-	log_json_thread_wait_for_finish(log_json_thread);
-	log_thread_wait_for_finish(log_thread);
+
+	/* All Tx and Rx threads are done. Provide final statistics before stopping the loggers. */
+	stat_flush();
+	print_final_stats();
+
+	log_mqtt_thread_stop(log_mqtt_thread);
+	log_json_thread_stop(log_json_thread);
+	log_thread_stop(log_thread);
 
 	if (mode->use_histogram)
 		histogram_write();

@@ -128,6 +128,42 @@ void init_condition_variable(pthread_cond_t *cond_var)
 	pthread_cond_init(cond_var, &cattr);
 }
 
+/*
+ * The console and logger threads sleep up to a stats collection interval. Let them wait on a
+ * shared condition variable instead, so they can be woken up immediately on shutdown.
+ */
+static pthread_mutex_t stop_mutex;
+static pthread_cond_t stop_cond;
+
+void init_thread_stop(void)
+{
+	init_mutex(&stop_mutex);
+	init_condition_variable(&stop_cond);
+}
+
+/* Sleep until @wakeup (CLOCK_MONOTONIC) or until thread_stop(@stop). Returns *@stop. */
+bool thread_sleep_until(const struct timespec *wakeup, volatile int *stop)
+{
+	bool stopped;
+	int ret = 0;
+
+	pthread_mutex_lock(&stop_mutex);
+	while (!*stop && !ret)
+		ret = pthread_cond_timedwait(&stop_cond, &stop_mutex, wakeup);
+	stopped = *stop;
+	pthread_mutex_unlock(&stop_mutex);
+
+	return stopped;
+}
+
+void thread_stop(volatile int *stop)
+{
+	pthread_mutex_lock(&stop_mutex);
+	*stop = 1;
+	pthread_cond_broadcast(&stop_cond);
+	pthread_mutex_unlock(&stop_mutex);
+}
+
 static struct thread_context *find_next_pn_thread(struct thread_context *pn_threads, int start)
 {
 	switch (start) {

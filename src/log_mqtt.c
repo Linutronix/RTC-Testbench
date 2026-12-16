@@ -33,7 +33,7 @@ struct log_mqtt_thread_context *log_mqtt_thread_create(void)
 	return NULL;
 }
 
-void log_mqtt_thread_wait_for_finish(struct log_mqtt_thread_context *thread_context)
+void log_mqtt_thread_stop(struct log_mqtt_thread_context *thread_context)
 {
 }
 
@@ -68,6 +68,20 @@ static void log_mqtt_add_traffic_class(struct mosquitto *mosq, const char *mqtt_
 		fprintf(stderr, "MQTT: Error publishing: %s\n", mosquitto_strerror(result_pub));
 }
 
+/* Publish the statistics of the last period, if not published already. */
+static void log_mqtt_publish(struct log_mqtt_thread_context *mqtt_context)
+{
+	if (!stat_get_stats_per_period(statistics_per_period, sizeof(statistics_per_period)))
+		return;
+
+	for (int i = 0; i < NUM_FRAME_TYPES; i++) {
+		if (config_is_tc_active(i))
+			log_mqtt_add_traffic_class(mqtt_context->mosq,
+						   app_config.log_mqtt_measurement_name, i,
+						   &statistics_per_period[i]);
+	}
+}
+
 static void log_mqtt_on_connect(struct mosquitto *mosq, void __unused *obj, int reason_code)
 {
 	if (reason_code != 0)
@@ -80,6 +94,7 @@ static void *log_mqtt_thread_routine(void *data)
 	struct log_mqtt_thread_context *mqtt_context = data;
 	int ret, connect_status;
 	struct timespec time;
+	bool stop;
 
 	mosquitto_lib_init();
 
@@ -109,33 +124,22 @@ static void *log_mqtt_thread_routine(void *data)
 	 * Send the statistics periodically to the MQTT broker.  This thread can run with low
 	 * priority to not influence to Application Tasks that much.
 	 */
-	ret = clock_gettime(app_config.application_clock_id, &time);
+	ret = clock_gettime(CLOCK_MONOTONIC, &time);
 	if (ret) {
 		fprintf(stderr, "MQTT: clock_gettime() failed: %s!\n", strerror(errno));
 		goto err_time;
 	}
 
-	while (!mqtt_context->stop) {
-		int i;
-
+	do {
 		increment_period(&time, period_ns);
-		ret = clock_nanosleep(app_config.application_clock_id, TIMER_ABSTIME, &time, NULL);
-		if (ret) {
-			pthread_error(ret, "MQTT: clock_nanosleep() failed");
-			goto err_time;
-		}
+		stop = thread_sleep_until(&time, &mqtt_context->stop);
 
-		/* Get latest statistics data */
-		stat_get_stats_per_period(statistics_per_period, sizeof(statistics_per_period));
+		log_mqtt_publish(mqtt_context);
+	} while (!stop);
 
-		/* Publish via MQTT */
-		for (i = 0; i < NUM_FRAME_TYPES; i++) {
-			if (config_is_tc_active(i))
-				log_mqtt_add_traffic_class(mqtt_context->mosq,
-							   app_config.log_mqtt_measurement_name, i,
-							   &statistics_per_period[i]);
-		}
-	}
+	/* All Tx and Rx threads are done. Publish the last, incomplete period as well. */
+	stat_flush_per_period();
+	log_mqtt_publish(mqtt_context);
 
 err_mqtt_outof_memory:
 err_mqtt_connect:
@@ -186,15 +190,7 @@ void log_mqtt_thread_stop(struct log_mqtt_thread_context *thread_context)
 	if (!thread_context)
 		return;
 
-	thread_context->stop = 1;
-	pthread_join(thread_context->mqtt_log_task_id, NULL);
-}
-
-void log_mqtt_thread_wait_for_finish(struct log_mqtt_thread_context *thread_context)
-{
-	if (!thread_context)
-		return;
-
+	thread_stop(&thread_context->stop);
 	pthread_join(thread_context->mqtt_log_task_id, NULL);
 }
 #endif

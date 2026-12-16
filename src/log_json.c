@@ -55,25 +55,23 @@ static void *log_json_publisher(void *data)
 	uint64_t period = app_config.stats_collection_interval_ns;
 	struct statistics stats[NUM_FRAME_TYPES];
 	struct timespec time;
+	bool stop;
 	int ret;
 
 	/*
 	 * Send the statistics periodically to the JSON/UDP host. This thread can run with low
 	 * priority to not influence to Application Tasks that much.
 	 */
-	ret = clock_gettime(app_config.application_clock_id, &time);
+	ret = clock_gettime(CLOCK_MONOTONIC, &time);
 	if (ret) {
 		fprintf(stderr, "JSON: clock_gettime() failed: %s!\n", strerror(errno));
 		goto out;
 	}
 
-	while (!ctx->stop) {
+	/* Once stopped, publish one last time to include the final statistics. */
+	do {
 		increment_period(&time, period);
-		ret = clock_nanosleep(app_config.application_clock_id, TIMER_ABSTIME, &time, NULL);
-		if (ret) {
-			pthread_error(ret, "JSON: clock_nanosleep() failed");
-			goto out;
-		}
+		stop = thread_sleep_until(&time, &ctx->stop);
 
 		/* Get latest statistics data */
 		stat_get_global_stats(stats, sizeof(stats));
@@ -83,7 +81,7 @@ static void *log_json_publisher(void *data)
 			if (config_is_tc_active(i))
 				log_json_add_traffic_class(ctx, i, &stats[i]);
 		}
-	}
+	} while (!stop);
 
 out:
 	return NULL;
@@ -133,7 +131,7 @@ void log_json_thread_stop(struct log_json_thread_context *ctx)
 	if (!ctx)
 		return;
 
-	ctx->stop = 1;
+	thread_stop(&ctx->stop);
 	pthread_join(ctx->pid, NULL);
 }
 
@@ -144,12 +142,4 @@ void log_json_thread_free(struct log_json_thread_context *ctx)
 
 	close(ctx->socket);
 	free(ctx);
-}
-
-void log_json_thread_wait_for_finish(struct log_json_thread_context *ctx)
-{
-	if (!ctx)
-		return;
-
-	pthread_join(ctx->pid, NULL);
 }

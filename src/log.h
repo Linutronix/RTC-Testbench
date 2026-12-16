@@ -28,7 +28,6 @@ struct log_thread_context {
 struct log_thread_context *log_thread_create(void);
 void log_thread_stop(struct log_thread_context *thread_context);
 void log_thread_free(struct log_thread_context *thread_context);
-void log_thread_wait_for_finish(struct log_thread_context *thread_context);
 
 int log_init(void);
 void log_message(enum log_level level, const char *format, ...)
