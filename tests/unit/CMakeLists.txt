@@ -26,8 +26,12 @@ add_test(NAME ring_buffer_test COMMAND ring_buffer_test)
 
 add_executable(config_test
   config_test.c
+  page_size_wrap.c
   ${CMAKE_SOURCE_DIR}/src/config.c
   ${CMAKE_SOURCE_DIR}/src/mem.c)
+
+# Lets the test simulate other page sizes and allocation failures (see page_size_wrap.h).
+target_link_options(config_test PRIVATE -Wl,--wrap=sysconf -Wl,--wrap=aligned_alloc)
 
 target_compile_options(config_test PRIVATE -Wall -Wextra -Wno-sign-compare -Wshadow -std=gnu99 -Wvla -Wmissing-prototypes)
 target_compile_definitions(config_test PRIVATE -D_GNU_SOURCE)

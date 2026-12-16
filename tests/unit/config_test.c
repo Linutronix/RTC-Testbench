@@ -18,6 +18,7 @@
 #include <cmocka.h>
 
 #include "config.h"
+#include "page_size_wrap.h"
 #include "stat.h"
 #include "utils.h"
 
@@ -498,6 +499,57 @@ static void test_invalid_mem_options(void __unused **state)
 	assert_int_equal(load_config("UdpHighMemChunkSize: 2048\n"), -ENOENT);
 }
 
+static void test_mem_sanity_checks(void __unused **state)
+{
+	const size_t page_size = mem_get_page_size();
+
+	assert_int_equal(config_set_defaults(false), 0);
+	assert_int_equal(app_config.classes[TSN_HIGH_FRAME_TYPE].mem_chunk_size, page_size);
+	assert_int_equal(app_config.classes[TSN_HIGH_FRAME_TYPE].mem_chunk_alignment, page_size);
+	assert_false(app_config.classes[TSN_HIGH_FRAME_TYPE].xdp_unaligned_mode);
+
+	/* Non-power-of-2 chunk size is rejected */
+	assert_int_equal(load_config("TsnHighMemChunkSize: 3072\n"), 0);
+	assert_false(config_sanity_check(false));
+	assert_int_equal(load_config("TsnHighMemChunkSize: 2048\n"), 0);
+	assert_true(config_sanity_check(false));
+
+	/* Chunk alignment must stay within [MemChunkSize, page_size] (0 is rejected) */
+	assert_int_equal(load_config("TsnHighMemChunkAlignment: 0\n"), 0);
+	assert_false(config_sanity_check(false));
+	assert_int_equal(load_config("TsnHighMemChunkAlignment: 1024\n"), 0);
+	assert_false(config_sanity_check(false));
+	assert_int_equal(load_config("TsnHighMemChunkAlignment: 2048\n"), 0);
+	assert_true(config_sanity_check(false));
+
+	/* Headroom + XDP_PACKET_HEADROOM + FrameLength must fit in MemChunkSize (no wrap) */
+#if SIZE_MAX == UINT64_MAX
+	assert_int_equal(load_config("TsnHighMemBufferHeadroom: 18446744073709551615\n"), 0);
+	assert_false(config_sanity_check(false));
+#endif
+	assert_int_equal(load_config("TsnHighMemBufferHeadroom: 1900\n"), 0);
+	assert_false(config_sanity_check(false));
+	assert_int_equal(load_config("TsnHighMemBufferHeadroom: 64\n"), 0);
+	assert_true(config_sanity_check(false));
+
+	/* Explicit XdpUnalignedMode passes with AF_XDP */
+	assert_int_equal(load_config("TsnHighXdpUnalignedMode: true\n"), 0);
+	assert_true(config_sanity_check(false));
+
+	/* MemNumRxChunks < XdpNumFillDescs is rejected, even when XdpNumRxDescs is valid */
+	assert_int_equal(load_config("TsnHighMemNumRxChunks: 256\n"
+				     "TsnHighXdpNumRxDescs: 256\n"
+				     "TsnHighXdpNumFillDescs: 512\n"),
+			 0);
+	assert_false(config_sanity_check(false));
+	assert_int_equal(load_config("TsnHighXdpNumFillDescs: 256\n"), 0);
+	assert_true(config_sanity_check(false));
+
+	/* AF_PACKET rejects AF_XDP-only Xdp* / Mem* overrides */
+	assert_int_equal(load_config("TsnHighSocketType: AF_PACKET\n"), 0);
+	assert_false(config_sanity_check(false));
+}
+
 /*
  * Without any Mem* / XdpNum*Descs / XdpUnalignedMode option the UMEM layout has to be the one
  * which was hardcoded before the options became configurable: 4096 Rx and 4096 Tx chunks of one
@@ -530,12 +582,23 @@ static void test_mem_defaults_match_legacy_layout(void __unused **state)
 	}
 }
 
+static const char *const rt_classes[] = {"TsnHigh", "TsnLow", "Rtc", "GenericL2"};
+#define NUM_RT ARRAY_SIZE(rt_classes)
+
 static int load_opt(const char *cls, const char *opt, const char *val)
 {
 	char yaml[160];
 
 	snprintf(yaml, sizeof(yaml), "%s%s: %s\n", cls, opt, val);
 	return load_config(yaml);
+}
+
+static int load_optz(const char *cls, const char *opt, size_t val)
+{
+	char num[32];
+
+	snprintf(num, sizeof(num), "%zu", val);
+	return load_opt(cls, opt, num);
 }
 
 static void fresh(bool mirror, const char *cls)
@@ -546,6 +609,312 @@ static void fresh(bool mirror, const char *cls)
 	if (!strcmp(cls, "GenericL2"))
 		assert_int_equal(load_opt(cls, "SocketType", "AF_XDP"), 0);
 	assert_true(config_sanity_check(mirror));
+}
+
+static void test_mem_chunk_size_alignment_bounds_all_classes(void __unused **state)
+{
+	const size_t page = mem_get_page_size();
+	size_t i;
+
+	for (i = 0; i < NUM_RT; i++) {
+		const char *c = rt_classes[i];
+
+		fresh(false, c);
+
+		/* chunk size: below min, at min, page, above page */
+		assert_int_equal(load_optz(c, "MemChunkSize", 1024), 0);
+		assert_false(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "MemChunkSize", 2048), 0);
+		assert_true(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "MemChunkSize", page), 0);
+		assert_true(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "MemChunkSize", page * 2), 0);
+		assert_false(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "MemChunkSize", 0), 0);
+		assert_false(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "MemChunkSize", page), 0);
+
+		/* alignment: page * 2 and non power of 2 rejected, == chunk size accepted */
+		assert_int_equal(load_optz(c, "MemChunkAlignment", page * 2), 0);
+		assert_false(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "MemChunkSize", 2048), 0);
+		assert_int_equal(load_optz(c, "MemChunkAlignment", 3072), 0);
+		assert_false(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "MemChunkAlignment", 2048), 0);
+		assert_true(config_sanity_check(false));
+	}
+	teardown(NULL);
+	setup(NULL);
+}
+
+static void test_mem_frame_headroom_vs_chunk_boundaries(void __unused **state)
+{
+	const size_t page = mem_get_page_size();
+	size_t i;
+
+	for (i = 0; i < NUM_RT; i++) {
+		const char *c = rt_classes[i];
+
+		fresh(false, c);
+
+		/* default chunk (page): FrameLength limit is page - XDP_PACKET_HEADROOM (256) */
+		assert_int_equal(load_optz(c, "FrameLength", page - 256), 0);
+		assert_true(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "FrameLength", page - 255), 0);
+		assert_false(config_sanity_check(false));
+
+		/* chunk 2048 */
+		assert_int_equal(load_optz(c, "MemChunkSize", 2048), 0);
+		assert_int_equal(load_optz(c, "MemChunkAlignment", 2048), 0);
+		assert_int_equal(load_optz(c, "FrameLength", 2048 - 256), 0);
+		assert_true(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "FrameLength", 2048 - 255), 0);
+		assert_false(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "FrameLength", 2048), 0);
+		assert_false(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "FrameLength", 2049), 0);
+		assert_false(config_sanity_check(false));
+
+		/* headroom limit: 2048 - 256 - 128 */
+		assert_int_equal(load_optz(c, "FrameLength", 128), 0);
+		assert_int_equal(load_optz(c, "MemBufferHeadroom", 1664), 0);
+		assert_true(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "MemBufferHeadroom", 1665), 0);
+		assert_false(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "MemBufferHeadroom", 2048), 0);
+		assert_false(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "MemBufferHeadroom", 2049), 0);
+		assert_false(config_sanity_check(false));
+	}
+	teardown(NULL);
+	setup(NULL);
+}
+
+static void test_mem_tx_metadata_headroom(void __unused **state)
+{
+	struct xdp_mem_config resolved;
+
+	if (!config_have_xdp_tx_time())
+		return;
+
+	fresh(false, "TsnHigh");
+	assert_int_equal(load_opt("TsnHigh", "TxTimeEnabled", "true"), 0);
+	config_resolve_xdp_mem(&app_config.classes[TSN_HIGH_FRAME_TYPE], &resolved);
+	assert_int_equal(resolved.tx_metadata_len, 24);
+	assert_true(config_sanity_check(false));
+
+	assert_int_equal(load_optz("TsnHigh", "MemChunkSize", 2048), 0);
+	assert_int_equal(load_optz("TsnHigh", "MemChunkAlignment", 2048), 0);
+	/* meta (32) > chunk - headroom (16) */
+	assert_int_equal(load_optz("TsnHigh", "MemBufferHeadroom", 2048 - 16), 0);
+	assert_false(config_sanity_check(false));
+	/* meta (24) == chunk - headroom (24): passes the first rule, caught by the frame rule */
+	assert_int_equal(load_optz("TsnHigh", "MemBufferHeadroom", 2048 - 24), 0);
+	assert_false(config_sanity_check(false));
+	assert_int_equal(load_optz("TsnHigh", "MemBufferHeadroom", 1664), 0);
+	assert_true(config_sanity_check(false));
+	assert_int_equal(load_optz("TsnHigh", "MemBufferHeadroom", 1665), 0);
+	assert_false(config_sanity_check(false));
+}
+
+static void test_mem_ring_descs_validation(void __unused **state)
+{
+	size_t i;
+
+	for (i = 0; i < NUM_RT; i++) {
+		const char *c = rt_classes[i];
+		static const char *const ring[] = {"XdpNumRxDescs", "XdpNumTxDescs",
+						   "XdpNumFillDescs", "XdpNumCompDescs"};
+		size_t r;
+
+		for (r = 0; r < ARRAY_SIZE(ring); r++) {
+			fresh(false, c);
+			assert_int_equal(load_optz(c, ring[r], 3), 0);
+			assert_false(config_sanity_check(false));
+			assert_int_equal(load_optz(c, ring[r], 0), 0);
+			assert_true(config_sanity_check(false));
+#if SIZE_MAX == UINT64_MAX
+			assert_int_equal(load_optz(c, ring[r], (size_t)1 << 32), 0);
+			assert_false(config_sanity_check(false));
+#endif
+			assert_int_equal(load_optz(c, ring[r], 1024), 0);
+			assert_true(config_sanity_check(false));
+		}
+	}
+	teardown(NULL);
+	setup(NULL);
+
+	/* 2^31 is the largest accepted ring size */
+	fresh(false, "TsnHigh");
+	assert_int_equal(load_optz("TsnHigh", "XdpNumRxDescs", (size_t)1 << 31), 0);
+	assert_true(config_sanity_check(false));
+	assert_int_equal(load_optz("TsnHigh", "XdpNumRxDescs", 0), 0);
+
+	/* Fill ring larger than the Rx chunks (default 4096) */
+	assert_int_equal(load_optz("TsnHigh", "XdpNumFillDescs", 4096), 0);
+	assert_true(config_sanity_check(false));
+	assert_int_equal(load_optz("TsnHigh", "XdpNumFillDescs", 8192), 0);
+	assert_false(config_sanity_check(false));
+}
+
+static void test_mem_chunks_vs_frames_per_cycle(void __unused **state)
+{
+	int m;
+
+	for (m = 0; m <= 1; m++) {
+		const bool mirror = m;
+
+		fresh(mirror, "TsnHigh");
+		assert_int_equal(load_opt("TsnHigh", "Enabled", "true"), 0);
+		assert_int_equal(load_optz("TsnHigh", "NumFramesPerCycle", 32), 0);
+		assert_true(config_sanity_check(mirror));
+
+		/* Rx side applies to both reference and mirror */
+		assert_int_equal(load_optz("TsnHigh", "MemNumRxChunks", 31), 0);
+		assert_false(config_sanity_check(mirror));
+		assert_int_equal(load_optz("TsnHigh", "MemNumRxChunks", 32), 0);
+		assert_true(config_sanity_check(mirror));
+
+		/*
+		 * The Tx and completion rings have to hold the frames of a cycle for the reference
+		 * and for the mirror (it re-transmits the received frames through them). 31 Tx
+		 * chunks derive a Tx ring of 16.
+		 */
+		assert_int_equal(load_optz("TsnHigh", "MemNumTxChunks", 31), 0);
+		assert_false(config_sanity_check(mirror));
+		assert_int_equal(load_optz("TsnHigh", "MemNumTxChunks", 32), 0);
+		assert_true(config_sanity_check(mirror));
+		assert_int_equal(load_optz("TsnHigh", "XdpNumTxDescs", 16), 0);
+		assert_false(config_sanity_check(mirror));
+		assert_int_equal(load_optz("TsnHigh", "XdpNumTxDescs", 32), 0);
+		assert_true(config_sanity_check(mirror));
+		assert_int_equal(load_optz("TsnHigh", "XdpNumCompDescs", 16), 0);
+		assert_false(config_sanity_check(mirror));
+		assert_int_equal(load_optz("TsnHigh", "XdpNumCompDescs", 32), 0);
+		assert_true(config_sanity_check(mirror));
+
+		/* A disabled class is not checked */
+		assert_int_equal(load_opt("TsnHigh", "Enabled", "false"), 0);
+		assert_int_equal(load_optz("TsnHigh", "MemNumRxChunks", 8), 0);
+		assert_int_equal(load_optz("TsnHigh", "XdpNumFillDescs", 8), 0);
+		assert_true(config_sanity_check(mirror));
+	}
+	teardown(NULL);
+	setup(NULL);
+}
+
+static void test_mem_derived_rings_checked_against_frames(void __unused **state)
+{
+	struct xdp_mem_config resolved;
+
+	/* The derived Rx ring (largest power of 2 <= chunks) is checked, not only explicit ones. */
+	fresh(false, "TsnHigh");
+	assert_int_equal(load_opt("TsnHigh", "Enabled", "true"), 0);
+	assert_int_equal(load_optz("TsnHigh", "NumFramesPerCycle", 40), 0);
+	assert_int_equal(load_optz("TsnHigh", "MemNumRxChunks", 40), 0);
+	config_resolve_xdp_mem(&app_config.classes[TSN_HIGH_FRAME_TYPE], &resolved);
+	assert_int_equal(resolved.xdp_num_rx_descs, 32);
+	assert_false(config_sanity_check(false));
+
+	/* Explicit Rx and Fill rings of 64 need 64 Rx chunks. */
+	assert_int_equal(load_optz("TsnHigh", "XdpNumRxDescs", 64), 0);
+	assert_int_equal(load_optz("TsnHigh", "XdpNumFillDescs", 64), 0);
+	assert_false(config_sanity_check(false));
+	assert_int_equal(load_optz("TsnHigh", "MemNumRxChunks", 64), 0);
+	assert_true(config_sanity_check(false));
+
+	/* Explicit Rx and Fill rings smaller than the frames per cycle */
+	assert_int_equal(load_optz("TsnHigh", "XdpNumRxDescs", 32), 0);
+	assert_false(config_sanity_check(false));
+	assert_int_equal(load_optz("TsnHigh", "XdpNumRxDescs", 64), 0);
+	assert_int_equal(load_optz("TsnHigh", "XdpNumFillDescs", 32), 0);
+	assert_false(config_sanity_check(false));
+
+	/* The resolved default of 4096 is checked against the frames per cycle as well. */
+	fresh(false, "TsnHigh");
+	assert_int_equal(load_opt("TsnHigh", "Enabled", "true"), 0);
+	assert_int_equal(load_optz("TsnHigh", "NumFramesPerCycle", 4096), 0);
+	assert_true(config_sanity_check(false));
+	assert_int_equal(load_optz("TsnHigh", "NumFramesPerCycle", 4097), 0);
+	assert_false(config_sanity_check(false));
+	teardown(NULL);
+	setup(NULL);
+}
+
+static void test_mem_tx_chunks_cover_tx_ring(void __unused **state)
+{
+	struct xdp_mem_config resolved;
+
+	fresh(false, "TsnHigh");
+	assert_int_equal(load_opt("TsnHigh", "Enabled", "true"), 0);
+
+	/* A Tx ring holding more entries than there are Tx chunks would reuse queued chunks. */
+	assert_int_equal(load_optz("TsnHigh", "MemNumTxChunks", 64), 0);
+	assert_int_equal(load_optz("TsnHigh", "XdpNumTxDescs", 128), 0);
+	assert_false(config_sanity_check(false));
+	assert_int_equal(load_optz("TsnHigh", "XdpNumTxDescs", 64), 0);
+	assert_true(config_sanity_check(false));
+	assert_int_equal(load_optz("TsnHigh", "XdpNumTxDescs", 32), 0);
+	assert_true(config_sanity_check(false));
+
+	/* Derived Tx and completion rings are the largest power of 2 not above the chunk count. */
+	assert_int_equal(load_optz("TsnHigh", "XdpNumTxDescs", 0), 0);
+	assert_int_equal(load_optz("TsnHigh", "MemNumTxChunks", 100), 0);
+	config_resolve_xdp_mem(&app_config.classes[TSN_HIGH_FRAME_TYPE], &resolved);
+	assert_int_equal(resolved.xdp_num_tx_descs, 64);
+	assert_int_equal(resolved.xdp_num_comp_descs, 64);
+	assert_true(config_sanity_check(false));
+
+	/* MemNumTxChunks defaults to 4096: a larger Tx ring needs chunks of its own. */
+	assert_int_equal(load_optz("TsnHigh", "MemNumTxChunks", 0), 0);
+	assert_int_equal(load_optz("TsnHigh", "XdpNumTxDescs", 8192), 0);
+	config_resolve_xdp_mem(&app_config.classes[TSN_HIGH_FRAME_TYPE], &resolved);
+	assert_int_equal(resolved.num_tx_chunks, 4096);
+	assert_false(config_sanity_check(false));
+	assert_int_equal(load_optz("TsnHigh", "MemNumTxChunks", 8192), 0);
+	assert_true(config_sanity_check(false));
+
+	/* The mirror re-transmits the Rx chunks: its Tx chunks are not used and not checked. */
+	fresh(true, "TsnHigh");
+	assert_int_equal(load_opt("TsnHigh", "Enabled", "true"), 0);
+	assert_int_equal(load_optz("TsnHigh", "MemNumTxChunks", 8), 0);
+	assert_int_equal(load_optz("TsnHigh", "XdpNumTxDescs", 64), 0);
+	assert_int_equal(load_optz("TsnHigh", "XdpNumCompDescs", 64), 0);
+	assert_true(config_sanity_check(true));
+	/* ... but its Tx ring has to hold the frames of a cycle. */
+	assert_int_equal(load_optz("TsnHigh", "NumFramesPerCycle", 65), 0);
+	assert_false(config_sanity_check(true));
+	teardown(NULL);
+	setup(NULL);
+}
+
+static void test_mem_headroom_not_cache_line_aligned(void __unused **state)
+{
+	/* Documents the current behaviour: only the Tx data offset is rounded to a cache line. */
+	fresh(true, "TsnHigh");
+	assert_int_equal(load_optz("TsnHigh", "MemBufferHeadroom", 13), 0);
+	assert_true(config_sanity_check(true));
+	teardown(NULL);
+	setup(NULL);
+}
+
+static void test_mem_overflow_and_negative_counts(void __unused **state)
+{
+#if SIZE_MAX == UINT64_MAX
+	fresh(false, "TsnHigh");
+	/* Explicit rings so that only the chunk counts can reject */
+	assert_int_equal(load_optz("TsnHigh", "XdpNumRxDescs", 4096), 0);
+	assert_int_equal(load_optz("TsnHigh", "XdpNumFillDescs", 4096), 0);
+	assert_int_equal(load_opt("TsnHigh", "MemNumRxChunks", "18446744073709551615"), 0);
+	assert_int_equal(load_optz("TsnHigh", "MemNumTxChunks", 1), 0);
+	assert_false(config_sanity_check(false));
+
+	/* next power of two of the Tx chunks does not fit -> derived Tx ring is 0 */
+	fresh(false, "TsnHigh");
+	assert_int_equal(load_opt("TsnHigh", "MemNumTxChunks", "9223372036854775809"), 0);
+	assert_false(config_sanity_check(false));
+
+#endif
 }
 
 static void test_mem_negative_sizes_rejected(void __unused **state)
@@ -652,6 +1021,51 @@ static void test_mem_size_parser(void __unused **state)
 			 -EINVAL); /* 2^44 G */
 }
 
+static void test_mem_per_option_af_packet_rejected(void __unused **state)
+{
+	static const struct {
+		const char *opt;
+		const char *val;
+	} ov[] = {{"XdpUnalignedMode", "true"},  {"XdpNumRxDescs", "1"},
+		  {"XdpNumTxDescs", "1"},        {"XdpNumFillDescs", "1"},
+		  {"XdpNumCompDescs", "1"},      {"MemChunkSize", "2048"},
+		  {"MemChunkAlignment", "2048"}, {"MemBufferHeadroom", "1"},
+		  {"MemNumRxChunks", "1"},       {"MemNumTxChunks", "1"}};
+	const size_t page = mem_get_page_size();
+	size_t i, o;
+
+	for (i = 0; i < NUM_RT; i++) {
+		for (o = 0; o < ARRAY_SIZE(ov); o++) {
+			fresh(false, rt_classes[i]);
+			assert_int_equal(load_opt(rt_classes[i], "SocketType", "AF_PACKET"), 0);
+			assert_true(config_sanity_check(false));
+			assert_int_equal(load_opt(rt_classes[i], ov[o].opt, ov[o].val), 0);
+			assert_false(config_sanity_check(false));
+		}
+		/* explicit value equal to the default is not an override */
+		fresh(false, rt_classes[i]);
+		assert_int_equal(load_opt(rt_classes[i], "SocketType", "AF_PACKET"), 0);
+		assert_int_equal(load_optz(rt_classes[i], "MemChunkSize", page), 0);
+		assert_int_equal(load_optz(rt_classes[i], "MemChunkAlignment", page), 0);
+		assert_true(config_sanity_check(false));
+		/* the same options are ok with AF_XDP */
+		fresh(false, rt_classes[i]);
+		assert_int_equal(load_opt(rt_classes[i], "XdpUnalignedMode", "true"), 0);
+		assert_true(config_sanity_check(false));
+	}
+	teardown(NULL);
+	setup(NULL);
+
+	/* classes outside of TC_RT do not know the options */
+	assert_int_equal(load_opt("Rta", "MemChunkSize", "2048"), -ENOENT);
+	assert_int_equal(load_opt("Rta", "XdpNumRxDescs", "16"), -ENOENT);
+	assert_int_equal(load_opt("Rta", "XdpUnalignedMode", "true"), -ENOENT);
+	assert_int_equal(load_opt("Lldp", "XdpNumTxDescs", "16"), -ENOENT);
+	assert_int_equal(load_opt("UdpLow", "MemNumRxChunks", "16"), -ENOENT);
+	assert_int_equal(load_opt("Dcp", "MemBufferHeadroom", "64"), -ENOENT);
+	assert_int_equal(load_opt("UdpHigh", "XdpUnalignedMode", "true"), -ENOENT);
+}
+
 static void test_mem_tx_metadata_len(void __unused **state)
 {
 	struct traffic_class_config conf;
@@ -682,6 +1096,161 @@ static void test_mem_tx_metadata_len(void __unused **state)
 	assert_int_equal(load_opt("Rtc", "TxTimeEnabled", "true"), -ENOENT);
 	assert_int_equal(load_opt("Rtc", "TxTimeStampEnabled", "true"), 0);
 	assert_int_equal(load_opt("TsnLow", "TxTimeEnabled", "true"), 0);
+}
+
+static void test_mem_tx_metadata_changes_layout(void __unused **state)
+{
+	struct xdp_mem_config r;
+	size_t i;
+
+	if (!config_have_xdp_tx_time())
+		return;
+
+	/* Launch time on all the classes that have it, with and without headroom. */
+	for (i = 0; i < 2; i++) {
+		const char *c = rt_classes[i];
+
+		fresh(false, c);
+		assert_int_equal(load_opt(c, "Enabled", "true"), 0);
+		assert_int_equal(load_opt(c, "TxTimeEnabled", "true"), 0);
+		assert_true(config_sanity_check(false));
+
+		assert_int_equal(load_opt(c, "XdpUnalignedMode", "true"), 0);
+		assert_int_equal(load_optz(c, "MemChunkSize", 2048), 0);
+		assert_int_equal(load_optz(c, "MemChunkAlignment", 2048), 0);
+		assert_int_equal(load_optz(c, "MemBufferHeadroom", 64), 0);
+		assert_true(config_sanity_check(false));
+		config_resolve_xdp_mem(
+			&app_config.classes[i == 0 ? TSN_HIGH_FRAME_TYPE : TSN_LOW_FRAME_TYPE], &r);
+		assert_true(r.unaligned_chunks);
+		assert_int_equal(r.buffer_headroom, 64);
+		assert_int_equal(r.tx_metadata_len, 24);
+	}
+
+	/* Headroom plus metadata may not fill the chunk: 2008 + 24 + 64 bytes left is too much. */
+	assert_int_equal(load_optz("TsnLow", "MemBufferHeadroom", 2048 - 24), 0);
+	assert_false(config_sanity_check(false));
+	teardown(NULL);
+	setup(NULL);
+}
+
+static void test_mem_small_frames(void __unused **state)
+{
+	/*
+	 * Smallest frame: VLAN Ethernet header (18) + frame id (2) + meta data (16) + the payload
+	 * pattern (default "Payload! :-)": 12 bytes).
+	 */
+	const size_t min_frame = 18 + 2 + 16 + strlen("Payload! :-)");
+	size_t i;
+
+	for (i = 0; i < 3; i++) {
+		const char *c = rt_classes[i];
+
+		fresh(false, c);
+		assert_int_equal(load_opt(c, "Enabled", "true"), 0);
+
+		assert_int_equal(load_optz(c, "FrameLength", 64), 0);
+		assert_true(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "FrameLength", min_frame), 0);
+		assert_true(config_sanity_check(false));
+		assert_int_equal(load_optz(c, "FrameLength", min_frame - 1), 0);
+		assert_false(config_sanity_check(false));
+
+		/* 64 byte frames with small chunks, headroom and small rings. */
+		assert_int_equal(load_optz(c, "FrameLength", 64), 0);
+		assert_int_equal(load_opt(c, "XdpUnalignedMode", "true"), 0);
+		assert_int_equal(load_optz(c, "MemChunkSize", 2048), 0);
+		assert_int_equal(load_optz(c, "MemChunkAlignment", 2048), 0);
+		assert_int_equal(load_optz(c, "MemBufferHeadroom", 64), 0);
+		assert_int_equal(load_optz(c, "NumFramesPerCycle", 32), 0);
+		assert_int_equal(load_optz(c, "XdpNumRxDescs", 256), 0);
+		assert_int_equal(load_optz(c, "XdpNumFillDescs", 256), 0);
+		assert_int_equal(load_optz(c, "MemNumRxChunks", 256), 0);
+		assert_int_equal(load_optz(c, "MemNumTxChunks", 64), 0);
+		assert_int_equal(load_optz(c, "XdpNumTxDescs", 64), 0);
+		assert_int_equal(load_optz(c, "XdpNumCompDescs", 64), 0);
+		assert_true(config_sanity_check(false));
+	}
+	teardown(NULL);
+	setup(NULL);
+}
+
+static void test_mem_skb_and_copy_mode_flags(void __unused **state)
+{
+	size_t i;
+
+	/*
+	 * Skb (generic XDP) and copy mode use the UMEM like the zero-copy mode does: the memory
+	 * options are accepted for them as well.
+	 */
+	for (i = 0; i < NUM_RT; i++) {
+		const char *c = rt_classes[i];
+
+		fresh(false, c);
+		assert_int_equal(load_opt(c, "XdpSkbMode", "true"), 0);
+		assert_int_equal(load_opt(c, "XdpZcMode", "false"), 0);
+		assert_int_equal(load_opt(c, "XdpBusyPollMode", "false"), 0);
+		assert_int_equal(load_opt(c, "XdpUnalignedMode", "true"), 0);
+		assert_int_equal(load_optz(c, "MemChunkSize", 2048), 0);
+		assert_int_equal(load_optz(c, "MemChunkAlignment", 2048), 0);
+		assert_int_equal(load_optz(c, "MemBufferHeadroom", 64), 0);
+		assert_true(config_sanity_check(false));
+
+		/* copy mode: native XDP, no zero copy */
+		assert_int_equal(load_opt(c, "XdpSkbMode", "false"), 0);
+		assert_true(config_sanity_check(false));
+	}
+	teardown(NULL);
+	setup(NULL);
+}
+
+static void test_mem_simulated_page_sizes(void __unused **state)
+{
+	static const long page_sizes[] = {4096, 16384, 65536};
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(page_sizes); i++) {
+		const size_t page = page_sizes[i];
+		struct xdp_mem_config r;
+
+		test_set_page_size(page_sizes[i]);
+		fresh(false, "TsnHigh");
+		assert_int_equal(mem_get_page_size(), page);
+
+		/* The default chunk size and alignment are the page size. */
+		assert_int_equal(app_config.classes[TSN_HIGH_FRAME_TYPE].mem_chunk_size, page);
+		assert_int_equal(app_config.classes[TSN_HIGH_FRAME_TYPE].mem_chunk_alignment, page);
+		config_resolve_xdp_mem(&app_config.classes[TSN_HIGH_FRAME_TYPE], &r);
+		assert_int_equal(r.chunk_size, page);
+		assert_int_equal(r.chunk_alignment, page);
+
+		/* Chunk sizes between the minimum and the page size, powers of 2 only. */
+		assert_int_equal(load_optz("TsnHigh", "MemChunkSize", page * 2), 0);
+		assert_false(config_sanity_check(false));
+		assert_int_equal(load_optz("TsnHigh", "MemChunkSize", page / 2), 0);
+		assert_true(config_sanity_check(false));
+		assert_int_equal(load_optz("TsnHigh", "MemChunkSize", page / 2 + 1024), 0);
+		assert_false(config_sanity_check(false));
+		assert_int_equal(load_optz("TsnHigh", "MemChunkSize", page / 2), 0);
+
+		/* The alignment is a power of 2 between the chunk size and the page size. */
+		assert_int_equal(load_optz("TsnHigh", "MemChunkAlignment", page / 2), 0);
+		assert_true(config_sanity_check(false));
+		assert_int_equal(load_optz("TsnHigh", "MemChunkAlignment", page / 4), 0);
+		assert_false(config_sanity_check(false));
+		assert_int_equal(load_optz("TsnHigh", "MemChunkAlignment", page * 2), 0);
+		assert_false(config_sanity_check(false));
+		assert_int_equal(load_optz("TsnHigh", "MemChunkSize", 2048), 0);
+		assert_int_equal(load_optz("TsnHigh", "MemChunkAlignment", page), 0);
+		assert_true(config_sanity_check(false));
+	}
+
+	test_set_page_size(0);
+	fresh(false, "TsnHigh");
+	assert_int_equal(app_config.classes[TSN_HIGH_FRAME_TYPE].mem_chunk_size,
+			 (size_t)sysconf(_SC_PAGE_SIZE));
+	teardown(NULL);
+	setup(NULL);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -782,12 +1351,45 @@ static void test_defaults_pass_sanity_check(void __unused **state)
 	assert_true(config_sanity_check(false));
 }
 
+static void test_xdp_skb_and_zc_mode_exclusive(void __unused **state)
+{
+	assert_int_equal(config_set_defaults(false), 0);
+
+	/* Generic XDP (skb mode) has no zero-copy: both modes together are rejected. */
+	assert_int_equal(load_config("TsnHighEnabled: true\n"
+				     "TsnHighXdpSkbMode: true\n"
+				     "TsnHighXdpZcMode: true\n"),
+			 0);
+	assert_false(config_sanity_check(false));
+
+	/* skb mode alone, native copy mode and zero copy mode are fine. */
+	assert_int_equal(load_config("TsnHighXdpZcMode: false\n"), 0);
+	assert_true(config_sanity_check(false));
+	assert_int_equal(load_config("TsnHighXdpSkbMode: false\n"), 0);
+	assert_true(config_sanity_check(false));
+	assert_int_equal(load_config("TsnHighXdpZcMode: true\n"), 0);
+	assert_true(config_sanity_check(false));
+
+	/* Disabled classes are not checked. */
+	assert_int_equal(load_config("TsnHighXdpSkbMode: true\n"
+				     "TsnHighEnabled: false\n"),
+			 0);
+	assert_true(config_sanity_check(false));
+}
+
 static void test_num_frames_per_cycle_limit(void __unused **state)
 {
 	assert_int_equal(config_set_defaults(false), 0);
 
+	/* The AF_XDP rings and chunks have to hold all the frames of a cycle. */
 	assert_int_equal(load_config("TsnHighEnabled: true\n"
-				     "TsnHighNumFramesPerCycle: 65536\n"),
+				     "TsnHighNumFramesPerCycle: 65536\n"
+				     "TsnHighMemNumRxChunks: 65536\n"
+				     "TsnHighMemNumTxChunks: 65536\n"
+				     "TsnHighXdpNumRxDescs: 65536\n"
+				     "TsnHighXdpNumTxDescs: 65536\n"
+				     "TsnHighXdpNumFillDescs: 65536\n"
+				     "TsnHighXdpNumCompDescs: 65536\n"),
 			 0);
 	assert_true(config_sanity_check(false));
 
@@ -860,12 +1462,36 @@ int main(void)
 						teardown),
 		cmocka_unit_test_setup_teardown(test_print_values, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_invalid_mem_options, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_sanity_checks, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_mem_defaults_match_legacy_layout, setup,
+						teardown),
+
+		cmocka_unit_test_setup_teardown(test_mem_chunk_size_alignment_bounds_all_classes,
+						setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_frame_headroom_vs_chunk_boundaries, setup,
+						teardown),
+		cmocka_unit_test_setup_teardown(test_mem_tx_metadata_headroom, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_ring_descs_validation, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_chunks_vs_frames_per_cycle, setup,
+						teardown),
+		cmocka_unit_test_setup_teardown(test_mem_derived_rings_checked_against_frames,
+						setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_tx_chunks_cover_tx_ring, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_headroom_not_cache_line_aligned, setup,
+						teardown),
+		cmocka_unit_test_setup_teardown(test_mem_overflow_and_negative_counts, setup,
 						teardown),
 		cmocka_unit_test_setup_teardown(test_mem_negative_sizes_rejected, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_mem_resolve_all_branches, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_mem_size_parser, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_per_option_af_packet_rejected, setup,
+						teardown),
 		cmocka_unit_test_setup_teardown(test_mem_tx_metadata_len, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_tx_metadata_changes_layout, setup,
+						teardown),
+		cmocka_unit_test_setup_teardown(test_mem_small_frames, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_skb_and_copy_mode_flags, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_simulated_page_sizes, setup, teardown),
 
 		/* Structural / file level errors */
 		cmocka_unit_test_setup_teardown(test_unknown_global_option, setup, teardown),
@@ -881,6 +1507,8 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_nested_yaml_multiple_classes, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_string_default_is_replaced, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_defaults_pass_sanity_check, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_xdp_skb_and_zc_mode_exclusive, setup,
+						teardown),
 		cmocka_unit_test_setup_teardown(test_num_frames_per_cycle_limit, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_num_frames_per_cycle_limit_ethercat, setup,
 						teardown),

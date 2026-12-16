@@ -94,9 +94,10 @@ Possible parameters include:
 
    * - <Class>XdpSkbMode (Boolean)
      - Use XDP skb mode (for testing XDP code or driver implementation). Only XDP traffic classes.
+       Mutually exclusive with ``XdpZcMode``: set ``XdpZcMode: false`` together with it.
 
    * - <Class>XdpZcMode (Boolean)
-     - Use XDP zero copy mode. Only XDP traffic classes.
+     - Use XDP zero copy mode. Only XDP traffic classes. Not combinable with ``XdpSkbMode``.
 
    * - <Class>XdpWakeupMode (Boolean)
      - Use XDP wakeup mode. Only XDP traffic classes.
@@ -425,6 +426,32 @@ Starting point for OPC/UA:
 - https://github.com/Linutronix/RTC-Testbench/tree/main/tests/opcua
 
 At minimum MAC and IP addresses as well as network interface names have to be adjusted.
+
+Memory reservation and ring sizing rules
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The memory options of the ``AF_XDP`` real-time classes (``XdpUnalignedMode``, ``XdpNum*Descs``,
+``Mem*``) are checked when the configuration is loaded, using the resolved values (explicit
+settings and the defaults derived from the chunk counts):
+
+- ``MemChunkSize`` is a power of 2 in ``[2048, PAGE_SIZE]``, ``MemChunkAlignment`` a power of 2 in
+  ``[MemChunkSize, PAGE_SIZE]``. Chunks of 2048 bytes with a 4096 byte alignment leave half of
+  every page unused.
+- ``FrameLength`` plus the 256 bytes of XDP headroom plus ``MemBufferHeadroom`` has to fit into a
+  chunk. With ``TxTimeEnabled`` or ``TxTimeStampEnabled`` the 24 bytes of Tx metadata are added to
+  the Tx headroom; frames start at the next multiple of 64 bytes. On Rx the frame starts at
+  ``256 + MemBufferHeadroom``, which is not rounded.
+- The four ring sizes are powers of 2 not exceeding 32 bits. The Fill ring cannot be larger than
+  ``MemNumRxChunks``.
+- All rings (Rx, Tx, Fill, Completion) and ``MemNumRxChunks`` have to hold at least
+  ``NumFramesPerCycle`` entries, for the reference as well as for the mirror, which receives the
+  frames of a cycle in one batch and transmits them through its Tx ring. ``MemNumTxChunks`` is
+  checked the same way on the reference only (the mirror transmits the Rx chunks).
+- ``MemNumTxChunks`` has to be at least ``XdpNumTxDescs`` (reference only), otherwise a chunk could
+  be reused while its frame is still queued. When ``XdpNumTxDescs`` is not set it is derived as the
+  largest power of 2 not exceeding ``MemNumTxChunks``, and ``XdpNumCompDescs`` follows it. Because
+  ``MemNumTxChunks`` defaults to ``4096``, an ``XdpNumTxDescs`` above ``4096`` needs a
+  ``MemNumTxChunks`` of its own.
 
 Network interface configuration
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

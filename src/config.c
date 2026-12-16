@@ -1709,6 +1709,7 @@ bool config_sanity_check(bool mirror_enabled)
 	}
 
 	for (int i = 0; i < NUM_FRAME_TYPES; ++i) {
+		const struct traffic_class_config *conf = &app_config.classes[i];
 		enum socket_type sk_type = app_config.classes[i].socket_type;
 		const char *name = stat_frame_type_to_string(i);
 
@@ -1721,6 +1722,175 @@ bool config_sanity_check(bool mirror_enabled)
 				name);
 			return false;
 		}
+		if (config_is_tc_active(i) && sk_type == SOCKET_TYPE_AF_XDP && conf->xdp_skb_mode &&
+		    conf->xdp_zc_mode) {
+			fprintf(stderr,
+				"%sXdpSkbMode and %sXdpZcMode are mutually exclusive (generic XDP "
+				"has no zero-copy)!\n",
+				name, name);
+			return false;
+		}
+
+		if ((BIT(i) & TC_RT) && sk_type != SOCKET_TYPE_AF_XDP) {
+			const size_t page_size = mem_get_page_size();
+			bool has_mem_overrides =
+				conf->xdp_unaligned_mode || conf->xdp_num_rx_descs ||
+				conf->xdp_num_tx_descs || conf->xdp_num_fill_descs ||
+				conf->xdp_num_comp_descs || conf->mem_chunk_size != page_size ||
+				conf->mem_chunk_alignment != page_size ||
+				conf->mem_buffer_headroom || conf->mem_num_rx_chunks ||
+				conf->mem_num_tx_chunks;
+
+			if (has_mem_overrides) {
+				fprintf(stderr,
+					"%sXdpUnalignedMode/XdpNum*Descs/Mem* options are only "
+					"supported with AF_XDP!\n",
+					name);
+				return false;
+			}
+		} else if (BIT(i) & TC_RT) {
+			const size_t page_size = mem_get_page_size();
+			struct xdp_mem_config mem_cfg;
+			size_t tx_headroom, tx_data_off;
+
+			/* Chunks cannot cross or waste fractional base pages in Step 1. */
+			if (!mem_is_power_of_two(conf->mem_chunk_size) ||
+			    conf->mem_chunk_size < XDP_MIN_CHUNK_SIZE ||
+			    conf->mem_chunk_size > page_size) {
+				fprintf(stderr,
+					"%sMemChunkSize (%zu) must be a power of 2 in [%u, %zu]!\n",
+					name, conf->mem_chunk_size, XDP_MIN_CHUNK_SIZE, page_size);
+				return false;
+			}
+
+			if (!mem_is_power_of_two(conf->mem_chunk_alignment) ||
+			    conf->mem_chunk_alignment < conf->mem_chunk_size ||
+			    conf->mem_chunk_alignment > page_size) {
+				fprintf(stderr,
+					"%sMemChunkAlignment (%zu) must be a power of 2 in "
+					"[%zu, %zu]!\n",
+					name, conf->mem_chunk_alignment, conf->mem_chunk_size,
+					page_size);
+				return false;
+			}
+
+			config_resolve_xdp_mem(conf, &mem_cfg);
+
+			if (mem_cfg.buffer_headroom > mem_cfg.chunk_size ||
+			    mem_cfg.tx_metadata_len >
+				    mem_cfg.chunk_size - mem_cfg.buffer_headroom) {
+				fprintf(stderr,
+					"%sMemBufferHeadroom + metadata exceeds %sMemChunkSize!\n",
+					name, name);
+				return false;
+			}
+
+			/* Rx chunks carry XDP_PACKET_HEADROOM + buffer headroom; Tx reserves
+			 * tx_meta. */
+			tx_headroom = mem_cfg.buffer_headroom + mem_cfg.tx_metadata_len;
+			tx_data_off =
+				tx_headroom ? MEM_ALIGN_UP(tx_headroom, MEM_CACHE_LINE_SIZE) : 0;
+			if (tx_data_off + conf->frame_length > mem_cfg.chunk_size ||
+			    XDP_PACKET_HEADROOM + mem_cfg.buffer_headroom + conf->frame_length >
+				    mem_cfg.chunk_size) {
+				fprintf(stderr,
+					"%sFrameLength + headroom (+ metadata) exceeds "
+					"%sMemChunkSize!\n",
+					name, name);
+				return false;
+			}
+
+			if ((conf->xdp_num_rx_descs &&
+			     !mem_is_power_of_two(conf->xdp_num_rx_descs)) ||
+			    (conf->xdp_num_tx_descs &&
+			     !mem_is_power_of_two(conf->xdp_num_tx_descs)) ||
+			    (conf->xdp_num_fill_descs &&
+			     !mem_is_power_of_two(conf->xdp_num_fill_descs)) ||
+			    (conf->xdp_num_comp_descs &&
+			     !mem_is_power_of_two(conf->xdp_num_comp_descs))) {
+				fprintf(stderr,
+					"%sXdpNum{Rx,Tx,Fill,Comp}Descs must be valid 32-bit "
+					"powers of 2!\n",
+					name);
+				return false;
+			}
+
+			/*
+			 * Ring sizes derived from MemNum{Rx,Tx}Chunks are never zero (unset options
+			 * resolve to a non zero default), but they can exceed what the kernel
+			 * takes.
+			 */
+			if (mem_cfg.xdp_num_rx_descs > UINT32_MAX ||
+			    mem_cfg.xdp_num_tx_descs > UINT32_MAX ||
+			    mem_cfg.xdp_num_fill_descs > UINT32_MAX ||
+			    mem_cfg.xdp_num_comp_descs > UINT32_MAX) {
+				fprintf(stderr,
+					"%sXdpNum{Rx,Tx,Fill,Comp}Descs derived from "
+					"MemNum{Rx,Tx}Chunks exceeds 32 bits!\n",
+					name);
+				return false;
+			}
+
+			if (mem_cfg.num_rx_chunks > SIZE_MAX - mem_cfg.num_tx_chunks) {
+				fprintf(stderr, "%sMemNumRxChunks + %sMemNumTxChunks overflows!\n",
+					name, name);
+				return false;
+			}
+
+			if (mem_cfg.num_rx_chunks < mem_cfg.xdp_num_fill_descs) {
+				fprintf(stderr, "%sMemNumRxChunks must be >= %sXdpNumFillDescs!\n",
+					name, name);
+				return false;
+			}
+
+			/*
+			 * A Tx chunk must not be reused while it is still queued: the Tx chunk
+			 * index wraps modulo the number of Tx chunks. The mirror re-transmits the
+			 * Rx chunks and does not use Tx chunks.
+			 */
+			if (!conf->rx_mirror_enabled &&
+			    mem_cfg.num_tx_chunks < mem_cfg.xdp_num_tx_descs) {
+				fprintf(stderr, "%sMemNumTxChunks must be >= %sXdpNumTxDescs!\n",
+					name, name);
+				return false;
+			}
+
+			/*
+			 * All rings have to hold the frames of one cycle: the reference sends them
+			 * in one batch and the mirror receives (and re-transmits) them in one
+			 * batch. Resolved values are checked, so defaults and derived sizes are
+			 * covered as well.
+			 */
+			if (config_is_tc_active(i)) {
+				const size_t frames = conf->num_frames_per_cycle;
+				const struct {
+					const char *option;
+					size_t value;
+					bool skip;
+				} per_cycle[] = {
+					{"MemNumRxChunks", mem_cfg.num_rx_chunks, false},
+					{"MemNumTxChunks", mem_cfg.num_tx_chunks,
+					 conf->rx_mirror_enabled},
+					{"XdpNumRxDescs", mem_cfg.xdp_num_rx_descs, false},
+					{"XdpNumTxDescs", mem_cfg.xdp_num_tx_descs, false},
+					{"XdpNumFillDescs", mem_cfg.xdp_num_fill_descs, false},
+					{"XdpNumCompDescs", mem_cfg.xdp_num_comp_descs, false},
+				};
+
+				for (size_t j = 0; j < ARRAY_SIZE(per_cycle); j++) {
+					if (per_cycle[j].skip || per_cycle[j].value >= frames)
+						continue;
+
+					fprintf(stderr,
+						"%s%s (%zu) must be >= %sNumFramesPerCycle "
+						"(%zu)!\n",
+						name, per_cycle[j].option, per_cycle[j].value, name,
+						frames);
+					return false;
+				}
+			}
+		}
+
 		/* The frame number is limited by the meta data, which EtherCAT does not use. */
 		if (config_is_tc_active(i) &&
 		    app_config.classes[i].num_frames_per_cycle > META_DATA_MAX_FRAMES_PER_CYCLE &&
