@@ -345,9 +345,13 @@ int receive_profinet_frame(void *data, unsigned char *frame_data, size_t len)
 
 	if (class_config->socket_type == SOCKET_TYPE_AF_XDP) {
 		/* Re-add vlan tag */
-		if (vlan_tag_missing)
-			insert_vlan_tag(frame_data, len, ETH_P_PROFINET_RT,
-					class_config->vid | class_config->pcp << VLAN_PCP_SHIFT);
+		if (vlan_tag_missing &&
+		    insert_vlan_tag(frame_data, len, xdp_rx_data_room(thread_context->xsk),
+				    ETH_P_PROFINET_RT,
+				    class_config->vid | class_config->pcp << VLAN_PCP_SHIFT))
+			log_message(LOG_LEVEL_WARNING,
+				    "%sRx: No room to re-add the VLAN tag for the mirror!\n",
+				    thread_context->traffic_class);
 
 		/* Swap mac addresses inline */
 		swap_mac_addresses(frame_data, len);

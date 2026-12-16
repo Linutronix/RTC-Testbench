@@ -59,12 +59,12 @@ void swap_mac_addresses(void *buffer, size_t len)
 	memcpy(eth->h_dest, tmp, sizeof(tmp));
 }
 
-void insert_vlan_tag(void *buffer, size_t len, uint16_t ether_type, uint16_t vlan_tci)
+int insert_vlan_tag(void *buffer, size_t len, size_t room, uint16_t ether_type, uint16_t vlan_tci)
 {
 	struct vlan_ethernet_header *veth;
 
-	if (len + sizeof(struct vlan_header) > XDP_FRAME_SIZE)
-		return;
+	if (len < 2 * ETH_ALEN || len + sizeof(struct vlan_header) > room)
+		return -ENOSPC;
 
 	memmove(buffer + 2 * ETH_ALEN + sizeof(struct vlan_header), buffer + 2 * ETH_ALEN,
 		len - 2 * ETH_ALEN);
@@ -74,6 +74,8 @@ void insert_vlan_tag(void *buffer, size_t len, uint16_t ether_type, uint16_t vla
 	veth->vlan_encapsulated_proto = htons(ether_type);
 	veth->vlan_proto = htons(ETH_P_8021Q);
 	veth->vlantci = htons(vlan_tci);
+
+	return 0;
 }
 
 void build_vlan_frame_from_rx(const unsigned char *old_frame, size_t old_frame_len,

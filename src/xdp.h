@@ -109,6 +109,16 @@ struct xdp_gen_config {
 	enum protocol_type protocol_type;
 };
 
+/*
+ * Bytes available for a received frame in an Rx chunk, counted from the first byte of the frame
+ * (after XDP_PACKET_HEADROOM and the configured buffer headroom) to the end of the chunk.
+ */
+static inline size_t xdp_rx_data_room(const struct xdp_socket *xsk)
+{
+	return xsk->umem.pool.cfg.chunk_size - XDP_PACKET_HEADROOM -
+	       xsk->umem.pool.cfg.buffer_headroom;
+}
+
 struct xdp_socket *xdp_open_socket(const struct xdp_config *cfg);
 void xdp_close_socket(struct xdp_socket *xsk, const char *interface, bool skb_mode);
 void xdp_complete_tx_only(struct xdp_socket *xsk);
