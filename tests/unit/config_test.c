@@ -123,6 +123,9 @@ static void test_type_ulong(void __unused **state)
 {
 	assert_int_equal(load_config("TsnHighRxWorkloadSkipCount: 123456\n"), 0);
 	assert_int_equal(app_config.classes[TSN_HIGH_FRAME_TYPE].rx_workload_skip_count, 123456);
+
+	assert_int_equal(load_config("ApplicationSamples: 5000\n"), 0);
+	assert_int_equal(app_config.application_samples, 5000);
 }
 
 static void test_type_size(void __unused **state)
@@ -513,6 +516,7 @@ static void test_defaults_pass_sanity_check(void __unused **state)
 {
 	assert_int_equal(config_set_defaults(false), 0);
 	assert_int_equal(app_config.log_level, LOG_LEVEL_INFO);
+	assert_int_equal(app_config.application_samples, 0ULL);
 	assert_true(config_sanity_check(false));
 }
 
