@@ -58,6 +58,10 @@ The ``reference`` and ``mirror`` programs handle the following signals:
    * - SIGUSR1
      - Reset global statistics (e.g. log file). Useful only for testing.
 
+If ``ApplicationSamples`` is configured, ``reference`` and ``mirror`` stop the same way after the
+configured number of cycles. On stop, the final statistics are written to the console, the log
+file, the MQTT/JSON exports and the histogram.
+
 Non-root User
 ^^^^^^^^^^^^^
 
