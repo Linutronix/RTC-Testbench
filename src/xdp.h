@@ -30,7 +30,6 @@
 #define XDP_DEFAULT_NUM_DESCS 4096
 #define XDP_BATCH_SIZE 512
 #define XDP_MIN_CHUNK_SIZE 2048
-#define XDP_FRAME_SIZE XSK_UMEM__DEFAULT_FRAME_SIZE
 
 struct xsk_umem_info {
 	struct xsk_ring_prod fq;
