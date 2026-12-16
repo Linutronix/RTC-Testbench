@@ -611,7 +611,9 @@ configurations:
 
    * - ``imx93``, ``stm32mp2``
      - Scenarios for the NXP i.MX93 and ST STM32MP2 platforms using stmmac. ``stm32mp2`` also
-       includes CBS, FPE and Tx Launch Time configurations.
+       includes CBS, FPE and Tx Launch Time configurations. ``imx93/profinet_rt_rtworkload`` adds
+       a real time compute workload (pointer chasing) sized for the Cortex-A55 cache hierarchy.
+       See :ref:`Workload`.
 
    * - ``ew23``, ``ew25``, ``er26``
      - Demonstration setups for Embedded World 2023, Embedded World 2025 and Embedded Recipes 2026.
