@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause
 /*
  * Copyright (C) 2026 Linutronix GmbH
+ * Copyright (C) 2026 Intel Corporation
  * Author Kurt Kanzenbach <kurt@linutronix.de>
+ * Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
  */
 
 #include <errno.h>
@@ -242,6 +244,22 @@ static void tc_initialize_frames(struct thread_context *ctx, unsigned char *fram
 
 		/* Apply XDP TxMetaData offset */
 		tc_frame_start(ctx->conf, &frame, &frame_length);
+
+		desc->ops.initialize_frame(ctx, frame, frame_length, source, destination);
+	}
+}
+
+static void tc_xdp_initialize_frames(struct thread_context *ctx, const struct mem_pool *pool,
+				     const unsigned char *source, const unsigned char *destination)
+{
+	const struct traffic_class_desc *desc = ctx->desc;
+	size_t i;
+
+	for (i = 0; i < pool->cfg.num_tx_chunks; i++) {
+		/* Tx frames start after buffer headroom and Tx metadata inside each Tx chunk. */
+		unsigned char *frame = mem_pool_chunk_ptr(pool, pool->cfg.num_rx_chunks + i) +
+				       pool->tx_data_offset;
+		size_t frame_length = pool->cfg.chunk_size - pool->tx_data_offset;
 
 		desc->ops.initialize_frame(ctx, frame, frame_length, source, destination);
 	}
@@ -519,11 +537,10 @@ void *tc_xdp_tx_thread(void *data)
 	struct thread_context *ctx = data;
 	const struct traffic_class_config *conf = ctx->conf;
 	struct security_context *security_context = ctx->tx_security_context;
-	uint32_t frame_number = XSK_RING_PROD__DEFAULT_NUM_DESCS;
+	uint32_t frame_number = 0;
 	const bool mirror_enabled = conf->rx_mirror_enabled;
 	uint64_t sequence_counter = 0;
 	struct timespec wakeup_time;
-	unsigned char *frame_data;
 	struct xdp_socket *xsk;
 	uint32_t link_speed;
 	uint64_t duration;
@@ -543,13 +560,8 @@ void *tc_xdp_tx_thread(void *data)
 
 	duration = tx_time_get_frame_duration(link_speed, conf->frame_length);
 
-	/* First half of umem area is for Rx, the second half is for Tx. */
-	frame_data = xsk_umem__get_data(xsk->umem.buffer,
-					XDP_FRAME_SIZE * XSK_RING_PROD__DEFAULT_NUM_DESCS);
-
 	/* Initialize all Tx frames */
-	tc_initialize_frames(ctx, frame_data, XSK_RING_CONS__DEFAULT_NUM_DESCS, ctx->source,
-			     conf->l2_destination);
+	tc_xdp_initialize_frames(ctx, &xsk->umem.pool, ctx->source, conf->l2_destination);
 
 	prepare_openssl(security_context);
 
@@ -821,11 +833,38 @@ int tc_threads_create(struct thread_context *ctx)
 
 	/* For XDP a AF_XDP socket is allocated. Otherwise a Linux raw socket is used. */
 	if (conf->socket_type == SOCKET_TYPE_AF_XDP) {
+		struct xdp_mem_config mem_cfg;
+		struct xdp_config xdp_cfg;
+
+		config_resolve_xdp_mem(conf, &mem_cfg);
+		xdp_cfg = (struct xdp_config){
+			.interface = conf->interface,
+			.xdp_program = app_config.application_xdp_program,
+			.queue = conf->rx_queue,
+			.skb_mode = conf->xdp_skb_mode,
+			.zero_copy_mode = conf->xdp_zc_mode,
+			.wakeup_mode = conf->xdp_wakeup_mode,
+			.busy_poll_mode = conf->xdp_busy_poll_mode,
+			.tx_time_mode = conf->tx_time_enabled,
+			.tx_hwtstamp_mode = conf->tx_hwtstamp_enabled,
+			.unaligned_chunks = mem_cfg.unaligned_chunks,
+			.num_rx_descs = mem_cfg.xdp_num_rx_descs,
+			.num_tx_descs = mem_cfg.xdp_num_tx_descs,
+			.num_fill_descs = mem_cfg.xdp_num_fill_descs,
+			.num_comp_descs = mem_cfg.xdp_num_comp_descs,
+			.mem_cfg =
+				{
+					.num_rx_chunks = mem_cfg.num_rx_chunks,
+					.num_tx_chunks = mem_cfg.num_tx_chunks,
+					.chunk_size = mem_cfg.chunk_size,
+					.chunk_alignment = mem_cfg.chunk_alignment,
+					.buffer_headroom = mem_cfg.buffer_headroom,
+					.tx_metadata_len = mem_cfg.tx_metadata_len,
+				},
+		};
+
 		ctx->socket_fd = 0;
-		ctx->xsk = xdp_open_socket(conf->interface, app_config.application_xdp_program,
-					   conf->rx_queue, conf->xdp_skb_mode, conf->xdp_zc_mode,
-					   conf->xdp_wakeup_mode, conf->xdp_busy_poll_mode,
-					   conf->tx_time_enabled, conf->tx_hwtstamp_enabled);
+		ctx->xsk = xdp_open_socket(&xdp_cfg);
 		if (!ctx->xsk) {
 			fprintf(stderr, "Failed to create %s Xdp socket!\n", ctx->traffic_class);
 			ret = -ENOMEM;

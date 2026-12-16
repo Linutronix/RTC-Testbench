@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /*
  * Copyright (C) 2021-2026 Linutronix GmbH
+ * Copyright (C) 2026 Intel Corporation
  * Author Kurt Kanzenbach <kurt@linutronix.de>
+ * Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
  */
 
 #ifndef _XDP_H_
@@ -21,23 +23,19 @@
 #include <xdp/libxdp.h>
 #include <xdp/xsk.h>
 
+#include "mem.h"
 #include "security.h"
 #include "stat.h"
 
-#undef XSK_RING_CONS__DEFAULT_NUM_DESCS
-#undef XSK_RING_PROD__DEFAULT_NUM_DESCS
-#define XSK_RING_CONS__DEFAULT_NUM_DESCS 4096
-#define XSK_RING_PROD__DEFAULT_NUM_DESCS 4096
-
+#define XDP_DEFAULT_NUM_DESCS 4096
 #define XDP_BATCH_SIZE 512
-#define XDP_NUM_FRAMES (XSK_RING_CONS__DEFAULT_NUM_DESCS + XSK_RING_PROD__DEFAULT_NUM_DESCS)
-#define XDP_FRAME_SIZE XSK_UMEM__DEFAULT_FRAME_SIZE
+#define XDP_MIN_CHUNK_SIZE 2048
 
 struct xsk_umem_info {
 	struct xsk_ring_prod fq;
 	struct xsk_ring_cons cq;
 	struct xsk_umem *umem;
-	void *buffer;
+	struct mem_pool pool;
 };
 
 struct xdp_tx_hwts {
@@ -61,6 +59,29 @@ struct xdp_socket {
 	bool busy_poll_mode;
 	bool tx_time_mode;
 	bool tx_hwtstamp_mode;
+	bool unaligned_chunks;
+	size_t num_rx_descs;
+	size_t num_tx_descs;
+	size_t num_fill_descs;
+	size_t num_comp_descs;
+};
+
+struct xdp_config {
+	const char *interface;
+	const char *xdp_program;
+	int queue;
+	bool skb_mode;
+	bool zero_copy_mode;
+	bool wakeup_mode;
+	bool busy_poll_mode;
+	bool tx_time_mode;
+	bool tx_hwtstamp_mode;
+	bool unaligned_chunks;
+	size_t num_rx_descs;
+	size_t num_tx_descs;
+	size_t num_fill_descs;
+	size_t num_comp_descs;
+	struct mem_pool_config mem_cfg;
 };
 
 struct xdp_tx_time {
@@ -87,9 +108,17 @@ struct xdp_gen_config {
 	enum protocol_type protocol_type;
 };
 
-struct xdp_socket *xdp_open_socket(const char *interface, const char *xdp_program, int queue,
-				   bool skb_mode, bool zero_copy_mode, bool wakeup_mode,
-				   bool busy_poll_mode, bool tx_time_mode, bool tx_hwtstamp_mode);
+/*
+ * Bytes available for a received frame in an Rx chunk, counted from the first byte of the frame
+ * (after XDP_PACKET_HEADROOM and the configured buffer headroom) to the end of the chunk.
+ */
+static inline size_t xdp_rx_data_room(const struct xdp_socket *xsk)
+{
+	return xsk->umem.pool.cfg.chunk_size - XDP_PACKET_HEADROOM -
+	       xsk->umem.pool.cfg.buffer_headroom;
+}
+
+struct xdp_socket *xdp_open_socket(const struct xdp_config *cfg);
 void xdp_close_socket(struct xdp_socket *xsk, const char *interface, bool skb_mode);
 void xdp_complete_tx_only(struct xdp_socket *xsk);
 void xdp_complete_tx(struct xdp_socket *xsk);

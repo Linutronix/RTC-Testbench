@@ -36,6 +36,7 @@ enum stat_frame_type {
 	NUM_FRAME_TYPES,
 };
 
+/* TODO: Review if EtherCAT (via GenericL2) needs explicit handling here as well. */
 static inline bool stat_frame_type_is_real_time(enum stat_frame_type frame_type)
 {
 	switch (frame_type) {

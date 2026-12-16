@@ -1,7 +1,9 @@
 .. SPDX-License-Identifier: BSD-2-Clause
 ..
 .. Copyright (C) 2022-2026 Linutronix GmbH
+.. Copyright (C) 2026 Intel Corporation
 .. Author Kurt Kanzenbach <kurt@linutronix.de>
+.. Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
 ..
 .. Testbench documentation configuration file.
 ..
@@ -92,15 +94,38 @@ Possible parameters include:
 
    * - <Class>XdpSkbMode (Boolean)
      - Use XDP skb mode (for testing XDP code or driver implementation). Only XDP traffic classes.
+       Mutually exclusive with ``XdpZcMode``: set ``XdpZcMode: false`` together with it.
 
    * - <Class>XdpZcMode (Boolean)
-     - Use XDP zero copy mode. Only XDP traffic classes.
+     - Use XDP zero copy mode. Only XDP traffic classes. Not combinable with ``XdpSkbMode``.
 
    * - <Class>XdpWakeupMode (Boolean)
      - Use XDP wakeup mode. Only XDP traffic classes.
 
    * - <Class>XdpBusyPollMode (Boolean)
      - Drive XDP socket in busy poll mode. Only XDP traffic classes.
+
+   * - <Class>XdpUnalignedMode (Boolean)
+     - Enable unaligned UMEM chunk mode (``XDP_UMEM_UNALIGNED_CHUNK_FLAG``). Only valid for
+       real-time classes (``TsnHigh``, ``TsnLow``, ``Rtc``, ``GenericL2``) with ``AF_XDP``
+       (default ``false``).
+
+   * - <Class>XdpNumRxDescs (Integer)
+     - Number of AF_XDP Rx ring descriptors (power of 2; ``0`` = largest power of 2
+       ``<= MemNumRxChunks``). Only valid for real-time classes with ``AF_XDP``.
+
+   * - <Class>XdpNumTxDescs (Integer)
+     - Number of AF_XDP Tx ring descriptors (power of 2; ``0`` = largest power of 2
+       ``<= MemNumTxChunks``). Only valid for real-time classes with ``AF_XDP``.
+
+   * - <Class>XdpNumFillDescs (Integer)
+     - Number of UMEM Fill ring descriptors (power of 2, ``<= MemNumRxChunks``; ``0`` =
+       ``XdpNumRxDescs`` capped at largest power of 2 ``<= MemNumRxChunks``). Only valid for
+       real-time classes with ``AF_XDP``.
+
+   * - <Class>XdpNumCompDescs (Integer)
+     - Number of UMEM Completion ring descriptors (power of 2; ``0`` = ``XdpNumTxDescs``). Only
+       valid for real-time classes with ``AF_XDP``.
 
    * - <Class>TxTimeEnabled (Boolean)
      - Use Tx Launch Time for all transmitted frames (requires ETF Qdisc). Only valid for TsnHigh,
@@ -143,6 +168,32 @@ Possible parameters include:
 
    * - <Class>FrameLength (Integer)
      - Length of frames excluding four bytes of FCS
+
+   * - <Class>MemChunkSize (Size)
+     - UMEM chunk size in bytes (optional ``K``, ``M`` suffix; defaults to the system ``PAGE_SIZE``).
+       Must be a power of 2 in ``[2048, PAGE_SIZE]`` so chunks never cross page boundaries. Only
+       valid for real-time classes (``TsnHigh``, ``TsnLow``, ``Rtc``, ``GenericL2``) with
+       ``AF_XDP``.
+
+   * - <Class>MemChunkAlignment (Size)
+     - Chunk stride alignment in bytes (power of 2 in ``[MemChunkSize, PAGE_SIZE]``; defaults to
+       system ``PAGE_SIZE``). Set equal to ``MemChunkSize`` (e.g., ``2048``) to pack multiple
+       sub-page chunks per page.
+
+   * - <Class>MemBufferHeadroom (Size)
+     - Headroom bytes reserved at the front of each buffer inside a chunk ahead of metadata and
+       packet data (default ``0``). Frame data following headroom and Tx metadata is aligned to
+       cache-line size.
+
+   * - <Class>MemNumRxChunks (Integer)
+     - Number of UMEM chunks dimensioned for Rx (``0`` = default ``4096``). Together with
+       ``MemNumTxChunks`` it sets the size of the UMEM; it does not reserve particular chunks for
+       Rx.
+
+   * - <Class>MemNumTxChunks (Integer)
+     - Number of UMEM chunks dimensioned for Tx (``0`` = default ``4096``).
+       Together with ``MemNumRxChunks`` it sets the size of the UMEM; it does not reserve
+       particular chunks for Tx.
 
    * - <Class>SecurityMode (String)
      - One of ``None``, ``AO`` (Authentication only), ``AE`` (Authentication and Encryption).
@@ -316,7 +367,11 @@ The possible traffic classes are:
        FrameLength, Queues, Priorities, CPUs, Interface, IgnoreRxErrors)
      - All
 
-   * - XDP options (Xdp*, TxTimeStampEnabled) and ``SocketType: AF_XDP``
+   * - Memory reservation and ring sizing (XdpUnalignedMode, XdpNum*Descs, Mem*)
+     - TsnHigh, TsnLow, Rtc, GenericL2 (with ``SocketType: AF_XDP``)
+
+   * - XDP options (XdpSkbMode, XdpZcMode, XdpWakeupMode, XdpBusyPollMode, TxTimeStampEnabled) and
+       ``SocketType: AF_XDP``
      - TsnHigh, TsnLow, Rtc, Rta, GenericL2
 
    * - Tx Launch Time (TxTimeEnabled, TxTimeOffsetNS)
@@ -371,6 +426,71 @@ Starting point for OPC/UA:
 - https://github.com/Linutronix/RTC-Testbench/tree/main/tests/opcua
 
 At minimum MAC and IP addresses as well as network interface names have to be adjusted.
+
+Memory reservation and ring sizing rules
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The memory options of the ``AF_XDP`` real-time classes (``XdpUnalignedMode``, ``XdpNum*Descs``,
+``Mem*``) are checked when the configuration is loaded, using the resolved values (explicit
+settings and the defaults derived from the chunk counts):
+
+- ``MemChunkSize`` is a power of 2 in ``[2048, PAGE_SIZE]``, ``MemChunkAlignment`` a power of 2 in
+  ``[MemChunkSize, PAGE_SIZE]``. Chunks of 2048 bytes with a 4096 byte alignment leave half of
+  every page unused.
+- ``FrameLength`` plus the 256 bytes of XDP headroom plus ``MemBufferHeadroom`` has to fit into a
+  chunk. With ``TxTimeEnabled`` or ``TxTimeStampEnabled`` the 24 bytes of Tx metadata are added to
+  the Tx headroom; frames start at the next multiple of 64 bytes. On Rx the frame starts at
+  ``256 + MemBufferHeadroom``, which is not rounded. The Rx and the Tx buffer of a chunk are laid
+  out differently:
+
+  .. code-block:: text
+
+     Rx chunk                              Tx chunk
+     +-----------------------------+ 0     +-----------------------------+ 0
+     | Headroom                    |       | Headroom                    |
+     |   MemBufferHeadroom, then   |       |   MemBufferHeadroom, then   |
+     |   the 256 bytes of XDP      |       |   padding to align the Data |
+     |   headroom up to Metadata   |       +-----------------------------+
+     +-----------------------------+       | Metadata                    |
+     | Metadata                    |       |   xsk_tx_metadata, 24 bytes |
+     |   xdp_meta, 24 bytes        |       |   (only with TxTimeEnabled  |
+     |   (RX_TIMESTAMP build)      |       |   or TxTimeStampEnabled)    |
+     +-----------------------------+       +-----------------------------+ tx_data_offset
+     | Data                        |       | Data                        |
+     |   frame, up to the end of   |       |   frame, up to the end of   |
+     |   the chunk                 |       |   the chunk                 |
+     +-----------------------------+       +-----------------------------+
+     MemChunkSize                          MemChunkSize
+
+  ``tx_data_offset`` is the next multiple of 64 bytes of ``MemBufferHeadroom`` plus the Tx
+  metadata. A chunk is laid out according to its use: the mirror does not fill Tx chunks of its
+  own, it transmits the received frames in place and writes the Tx metadata over the Rx metadata,
+  in front of the frame.
+- The four ring sizes are powers of 2 not exceeding 32 bits. The Fill ring cannot be larger than
+  ``MemNumRxChunks``.
+- All rings (Rx, Tx, Fill, Completion) and ``MemNumRxChunks`` have to hold at least
+  ``NumFramesPerCycle`` entries, for the reference as well as for the mirror, which receives the
+  frames of a cycle in one batch and transmits them through its Tx ring. ``MemNumTxChunks`` is
+  checked the same way on the reference only (the mirror transmits the Rx chunks).
+- ``MemNumTxChunks`` has to be at least ``XdpNumTxDescs`` (reference only), otherwise a chunk could
+  be reused while its frame is still queued. When ``XdpNumTxDescs`` is not set it is derived as the
+  largest power of 2 not exceeding ``MemNumTxChunks``, and ``XdpNumCompDescs`` follows it. Because
+  ``MemNumTxChunks`` defaults to ``4096``, an ``XdpNumTxDescs`` above ``4096`` needs a
+  ``MemNumTxChunks`` of its own.
+
+The kernel additionally limits ``MemBufferHeadroom`` to roughly ``MemChunkSize - 704`` bytes on
+x86-64 (``chunk size - 256 - SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) - 128``, depending on
+the kernel configuration). This is not checked at load time: creating the UMEM fails and a hint is
+printed.
+
+In zero-copy mode the kernel is stricter when the socket is bound: the Rx part of a chunk,
+``MemChunkSize - 256 - MemBufferHeadroom`` rounded down to a multiple of 128 bytes, has to hold the
+MTU of the interface plus 26 bytes (1526 bytes for an MTU of 1500). With 2048 byte chunks the
+headroom is therefore limited to 256 bytes, with 4096 byte chunks to 2304 bytes. This depends on the
+MTU and is not checked at load time either: binding the socket fails with ``EINVAL`` and a hint is
+printed. The limit does not apply to the copy and skb modes. The options apply to the zero-copy,
+the copy and the skb (generic XDP) modes alike; in the last two the kernel copies frames into and
+out of the chunks of the same UMEM.
 
 Network interface configuration
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
