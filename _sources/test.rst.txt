@@ -89,7 +89,8 @@ network interface names, which have to be adjusted.
 
 The ``reference`` and ``mirror`` applications can be stopped with Ctrl-C and started again e.g. for
 testing changes in the YAML configurations. However, the ``mirror`` has to be always started before
-the ``reference``. This is due to the internal sequence counting mechanism.
+the ``reference``. This is due to the internal sequence counting mechanism. For repeatable
+fixed-length test runs, configure ``ApplicationSamples``.
 
 For use of the integrated TSN NICs on Intel Elkhart Lake a different configuration is required:
 

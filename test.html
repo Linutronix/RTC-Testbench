@@ -222,7 +222,8 @@ wrapper scripts which perform all four steps at once. Note that these scripts co
 network interface names, which have to be adjusted.</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">reference</span></code> and <code class="docutils literal notranslate"><span class="pre">mirror</span></code> applications can be stopped with Ctrl-C and started again e.g. for
 testing changes in the YAML configurations. However, the <code class="docutils literal notranslate"><span class="pre">mirror</span></code> has to be always started before
-the <code class="docutils literal notranslate"><span class="pre">reference</span></code>. This is due to the internal sequence counting mechanism.</p>
+the <code class="docutils literal notranslate"><span class="pre">reference</span></code>. This is due to the internal sequence counting mechanism. For repeatable
+fixed-length test runs, configure <code class="docutils literal notranslate"><span class="pre">ApplicationSamples</span></code>.</p>
 <p>For use of the integrated TSN NICs on Intel Elkhart Lake a different configuration is required:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>host2:<span class="w"> </span><span class="nb">cd</span><span class="w"> </span>tests/multi_middleware/stmmac/xdp
 host2:<span class="w"> </span>./mirror.sh

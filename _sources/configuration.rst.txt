@@ -76,6 +76,16 @@ Possible parameters include:
      - Mirror only: trigger Tx threads after Rx threads and any enabled Rx workload finish.
        When enabled, ``ApplicationTxBaseOffsetNS`` does not schedule Tx threads.
 
+   * - ApplicationSamples (Integer)
+     - Number of cycles to transmit before exiting gracefully. Default is ``0``, which runs until
+       ``SIGINT`` or ``SIGTERM``. The first PROFINET traffic class and ``GenericL2`` count the
+       frames they transmit. Cycles without any transmitted frames are not counted, e.g., on the
+       ``mirror`` until the ``reference`` starts. Once all samples are sent, the application waits
+       ten cycles, but at least 100ms, for the last frames and stops. The ``mirror`` exits after
+       it has mirrored all samples, or in case of frame loss, after it has not received any frames
+       for one second, but at least ten cycles. Use the same value for ``reference`` and
+       ``mirror``.
+
    * - ApplicationXdpProgram (String)
      - Application specific XDP program (eBPF object file), e.g., ``xdp_kern_profinet_vid100.o``.
        The file is first looked up relative to the current working directory and then in the
