@@ -107,3 +107,7 @@ and options.
 
    * - Enable/Build Unit tests (requires ``cmocka`` library)
      - WITH_TESTS
+
+   * - Instrument the host code for statement and MC/DC coverage (requires ``clang`` >= 18 as C
+       compiler: ``-DCMAKE_C_COMPILER=clang``). Only for measuring coverage, never for timing
+     - WITH_COVERAGE

@@ -165,6 +165,37 @@ if (WITH_ASAN)
   target_link_options(mirror PRIVATE -fsanitize=address)
 endif()
 
+#
+# Code coverage instrumentation (statement and MC/DC) of the host binaries, the workloads and the
+# unit tests, with clang's source based coverage (clang >= 18; llvm-profdata and llvm-cov process
+# the profiles). The eBPF programs are compiled by custom commands and are never instrumented. The
+# instrumented binaries only serve to measure coverage, not timing.
+#
+option(WITH_COVERAGE "Build with clang source based code coverage (statement and MC/DC)" OFF)
+if (WITH_COVERAGE)
+  if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "WITH_COVERAGE requires clang as C compiler (-DCMAKE_C_COMPILER=clang)")
+  endif()
+
+  include(CheckCCompilerFlag)
+  set(COVERAGE_FLAGS -fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic)
+  set(CMAKE_REQUIRED_FLAGS "-fprofile-instr-generate -fcoverage-mapping")
+  check_c_compiler_flag(-fcoverage-mcdc HAVE_COVERAGE_MCDC)
+  unset(CMAKE_REQUIRED_FLAGS)
+  if (HAVE_COVERAGE_MCDC)
+    list(APPEND COVERAGE_FLAGS -fcoverage-mcdc)
+  else()
+    message(WARNING "WITH_COVERAGE: the compiler has no MC/DC support, "
+                    "only statement coverage will be measured")
+  endif()
+
+  message(STATUS "Code coverage enabled: ${COVERAGE_FLAGS}")
+  string(REPLACE ";" " " COVERAGE_FLAGS_STR "${COVERAGE_FLAGS}")
+  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${COVERAGE_FLAGS_STR}")
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fprofile-instr-generate")
+  set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -fprofile-instr-generate")
+endif()
+
 if ((${LIBNL3_FOUND}) AND (${LIBNL_GENL3_FOUND}) AND
     (${HAVE_CMD_QUEUE_GET}) AND (${HAVE_CMD_NAPI_SET}))
   message(STATUS "Found libnl3: Building napictl configuration tool")
