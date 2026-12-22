@@ -9,6 +9,10 @@ project(rtc-testbench)
 
 set(VERSION "5.5")
 
+# Read when a target is created, so it has to precede them. compile_commands.json feeds static
+# analysis tools such as clang-tidy (run-clang-tidy) and clangd.
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 include(CheckIncludeFiles)
 include(CheckFunctionExists)
 include(CheckSymbolExists)
