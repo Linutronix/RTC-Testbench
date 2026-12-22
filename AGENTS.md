@@ -36,6 +36,8 @@ Optional CMake flags:
 - `-DRX_TIMESTAMP=ON` — Rx latency display (libbpf >= 1.2).
 - `-DTX_TIMESTAMP=ON` — Tx HW timestamping (libxdp >= 1.5.2 + kernel `XDP_TXMD_FLAGS_TIMESTAMP`).
 - `-DWITH_ASAN=ON` — AddressSanitizer.
+- `-DWITH_COVERAGE=ON` — clang source based statement and MC/DC coverage instrumentation (needs
+  `-DCMAKE_C_COMPILER=clang`; timing is not representative).
 - `-DWITH_TESTS=ON` — build unit tests (needs `cmocka`).
 
 Build deps: `cmake`, `gcc`, `clang`, `llvm`, `pkg-config`, `libbpf-dev`, `libyaml-dev`, `libxdp-dev`,
