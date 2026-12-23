@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause
 /*
  * Copyright (C) 2026 Linutronix GmbH
+ * Copyright (C) 2026 Intel Corporation
  * Author Kurt Kanzenbach <kurt@linutronix.de>
+ * Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
  */
 
 #include <errno.h>
@@ -901,11 +903,20 @@ int tc_threads_create(struct thread_context *ctx)
 
 	/* For XDP a AF_XDP socket is allocated. Otherwise a Linux raw socket is used. */
 	if (conf->socket_type == SOCKET_TYPE_AF_XDP) {
+		struct xdp_config xdp_cfg = {
+			.interface = conf->interface,
+			.xdp_program = app_config.application_xdp_program,
+			.queue = conf->rx_queue,
+			.skb_mode = conf->xdp_skb_mode,
+			.zero_copy_mode = conf->xdp_zc_mode,
+			.wakeup_mode = conf->xdp_wakeup_mode,
+			.busy_poll_mode = conf->xdp_busy_poll_mode,
+			.tx_time_mode = conf->tx_time_enabled,
+			.tx_hwtstamp_mode = conf->tx_hwtstamp_enabled,
+		};
+
 		ctx->socket_fd = 0;
-		ctx->xsk = xdp_open_socket(conf->interface, app_config.application_xdp_program,
-					   conf->rx_queue, conf->xdp_skb_mode, conf->xdp_zc_mode,
-					   conf->xdp_wakeup_mode, conf->xdp_busy_poll_mode,
-					   conf->tx_time_enabled, conf->tx_hwtstamp_enabled);
+		ctx->xsk = xdp_open_socket(&xdp_cfg);
 		if (!ctx->xsk) {
 			fprintf(stderr, "Failed to create %s Xdp socket!\n", ctx->traffic_class);
 			ret = -ENOMEM;

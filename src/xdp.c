@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause
 /*
  * Copyright (C) 2021-2026 Linutronix GmbH
+ * Copyright (C) 2026 Intel Corporation
  * Author Kurt Kanzenbach <kurt@linutronix.de>
+ * Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
  */
 
 #include <errno.h>
@@ -284,7 +286,7 @@ static int xdp_configure_socket_options(struct xdp_socket *xsk, bool busy_poll_m
 	return ret;
 }
 
-static int xdp_umem_create(struct xdp_socket *xsk, bool tx_time_mode, bool tx_hwtstamp_mode)
+static int xdp_umem_create(struct xdp_socket *xsk, const struct xdp_config *xdp_cfg)
 {
 	void *buffer = NULL;
 	int ret;
@@ -302,10 +304,10 @@ static int xdp_umem_create(struct xdp_socket *xsk, bool tx_time_mode, bool tx_hw
 	 * Enable metadata if either tx_time_mode or tx_hwtstamp_mode is true.
 	 */
 #if defined(HAVE_XDP_TX_TIME) || defined(TX_TIMESTAMP)
-	bool use_tx_metadata = tx_time_mode || tx_hwtstamp_mode;
+	bool use_tx_metadata = xdp_cfg->tx_time_mode || xdp_cfg->tx_hwtstamp_mode;
 
 	DECLARE_LIBXDP_OPTS(
-		xsk_umem_opts, cfg, .size = XDP_NUM_FRAMES * XDP_FRAME_SIZE,
+		xsk_umem_opts, umem_opts, .size = XDP_NUM_FRAMES * XDP_FRAME_SIZE,
 		.fill_size = XSK_RING_PROD__DEFAULT_NUM_DESCS,
 		.comp_size = XSK_RING_CONS__DEFAULT_NUM_DESCS, .frame_size = XDP_FRAME_SIZE,
 		.frame_headroom = XSK_UMEM__DEFAULT_FRAME_HEADROOM,
@@ -313,14 +315,14 @@ static int xdp_umem_create(struct xdp_socket *xsk, bool tx_time_mode, bool tx_hw
 		.flags = use_tx_metadata ? XDP_UMEM_TX_METADATA_LEN : 0,
 		.tx_metadata_len = use_tx_metadata ? sizeof(struct xsk_tx_metadata) : 0, );
 
-	xsk->umem.umem = xsk_umem__create_opts(buffer, &xsk->umem.fq, &xsk->umem.cq, &cfg);
+	xsk->umem.umem = xsk_umem__create_opts(buffer, &xsk->umem.fq, &xsk->umem.cq, &umem_opts);
 	if (!xsk->umem.umem) {
 		ret = -errno;
 		fprintf(stderr, "xsk_umem__create_opts() failed: %s\n", strerror(-ret));
 		goto err;
 	}
 #else
-	struct xsk_umem_config cfg = {
+	struct xsk_umem_config umem_cfg = {
 		.fill_size = XSK_RING_PROD__DEFAULT_NUM_DESCS,
 		.comp_size = XSK_RING_CONS__DEFAULT_NUM_DESCS,
 		.frame_size = XDP_FRAME_SIZE,
@@ -329,7 +331,7 @@ static int xdp_umem_create(struct xdp_socket *xsk, bool tx_time_mode, bool tx_hw
 	};
 
 	ret = xsk_umem__create(&xsk->umem.umem, buffer, XDP_NUM_FRAMES * XDP_FRAME_SIZE,
-			       &xsk->umem.fq, &xsk->umem.cq, &cfg);
+			       &xsk->umem.fq, &xsk->umem.cq, &umem_cfg);
 	if (ret) {
 		fprintf(stderr, "xsk_umem__create() failed: %s\n", strerror(-ret));
 		goto err;
@@ -337,8 +339,8 @@ static int xdp_umem_create(struct xdp_socket *xsk, bool tx_time_mode, bool tx_hw
 #endif
 
 	xsk->umem.buffer = buffer;
-	xsk->tx_time_mode = tx_time_mode;
-	xsk->tx_hwtstamp_mode = tx_hwtstamp_mode;
+	xsk->tx_time_mode = xdp_cfg->tx_time_mode;
+	xsk->tx_hwtstamp_mode = xdp_cfg->tx_hwtstamp_mode;
 	return 0;
 
 err:
@@ -346,36 +348,38 @@ err:
 	return ret;
 }
 
-struct xdp_socket *xdp_open_socket(const char *interface, const char *xdp_program, int queue,
-				   bool skb_mode, bool zero_copy_mode, bool wakeup_mode,
-				   bool busy_poll_mode, bool tx_time_mode, bool tx_hwtstamp_mode)
+struct xdp_socket *xdp_open_socket(const struct xdp_config *cfg)
 {
 	struct xsk_socket_config xsk_cfg;
 	struct xdp_socket *xsk;
 	int ret, i, fd;
 	uint32_t idx;
 
+	if (!cfg)
+		return NULL;
+
 	xsk = calloc(1, sizeof(*xsk));
 	if (!xsk)
 		return NULL;
 
-	ret = xdp_prog_init(interface, xdp_program, skb_mode);
+	ret = xdp_prog_init(cfg->interface, cfg->xdp_program, cfg->skb_mode);
 	if (ret)
 		goto err_prog;
 
 #ifdef TX_TIMESTAMP
 	/* Enable HW TX timestamping if requested */
-	if (tx_hwtstamp_mode) {
-		ret = enable_hw_tx_timestamping(interface);
+	if (cfg->tx_hwtstamp_mode) {
+		ret = enable_hw_tx_timestamping(cfg->interface);
 		if (ret) {
-			fprintf(stderr, "Failed to enable HW TX timestamping on %s!\n", interface);
+			fprintf(stderr, "Failed to enable HW TX timestamping on %s!\n",
+				cfg->interface);
 			goto err_hw_ts;
 		}
 	}
 #endif
 
 	/* Allocate and register AF_XDP umem area */
-	ret = xdp_umem_create(xsk, tx_time_mode, tx_hwtstamp_mode);
+	ret = xdp_umem_create(xsk, cfg);
 	if (ret) {
 		fprintf(stderr, "Failed to allocate AF_XDP UMEM area!\n");
 		goto err_umem;
@@ -393,7 +397,7 @@ struct xdp_socket *xdp_open_socket(const char *interface, const char *xdp_progra
 
 		/* Reserve space for Tx Meta Data on retransmit. */
 #if defined(HAVE_XDP_TX_TIME) || defined(TX_TIMESTAMP)
-		if (tx_time_mode || tx_hwtstamp_mode)
+		if (cfg->tx_time_mode || cfg->tx_hwtstamp_mode)
 			*xsk_ring_prod__fill_addr(&xsk->umem.fq, idx) +=
 				sizeof(struct xsk_tx_metadata);
 #endif
@@ -406,12 +410,12 @@ struct xdp_socket *xdp_open_socket(const char *interface, const char *xdp_progra
 	xsk_cfg.rx_size = XSK_RING_CONS__DEFAULT_NUM_DESCS;
 	xsk_cfg.tx_size = XSK_RING_PROD__DEFAULT_NUM_DESCS;
 	xsk_cfg.libbpf_flags = XSK_LIBBPF_FLAGS__INHIBIT_PROG_LOAD;
-	xsk_cfg.xdp_flags = skb_mode ? XDP_FLAGS_SKB_MODE : XDP_FLAGS_DRV_MODE;
-	xsk_cfg.bind_flags = wakeup_mode ? XDP_USE_NEED_WAKEUP : 0;
-	xsk_cfg.bind_flags |= zero_copy_mode ? XDP_ZEROCOPY : XDP_COPY;
+	xsk_cfg.xdp_flags = cfg->skb_mode ? XDP_FLAGS_SKB_MODE : XDP_FLAGS_DRV_MODE;
+	xsk_cfg.bind_flags = cfg->wakeup_mode ? XDP_USE_NEED_WAKEUP : 0;
+	xsk_cfg.bind_flags |= cfg->zero_copy_mode ? XDP_ZEROCOPY : XDP_COPY;
 
-	ret = xsk_socket__create(&xsk->xsk, interface, queue, xsk->umem.umem, &xsk->rx, &xsk->tx,
-				 &xsk_cfg);
+	ret = xsk_socket__create(&xsk->xsk, cfg->interface, cfg->queue, xsk->umem.umem, &xsk->rx,
+				 &xsk->tx, &xsk_cfg);
 	if (ret) {
 		fprintf(stderr, "xsk_socket__create() failed: %s\n", strerror(-ret));
 		goto err_socket;
@@ -419,14 +423,14 @@ struct xdp_socket *xdp_open_socket(const char *interface, const char *xdp_progra
 
 	/* Add xsk into xsks_map */
 	fd = xsk_socket__fd(xsk->xsk);
-	ret = bpf_map_update_elem(xdp_init.xsks_map, &queue, &fd, 0);
+	ret = bpf_map_update_elem(xdp_init.xsks_map, &cfg->queue, &fd, 0);
 	if (ret) {
 		fprintf(stderr, "bpf_map_update_elem() failed: %s\n", strerror(-ret));
 		goto err_xsksmap;
 	}
 
 	/* Set socket options */
-	ret = xdp_configure_socket_options(xsk, busy_poll_mode);
+	ret = xdp_configure_socket_options(xsk, cfg->busy_poll_mode);
 	if (ret) {
 		fprintf(stderr, "Failed to configure busy polling!\n");
 		goto err_conf;
@@ -445,7 +449,7 @@ err_umem:
 #ifdef TX_TIMESTAMP
 err_hw_ts:
 #endif
-	xdp_prog_exit(interface, skb_mode);
+	xdp_prog_exit(cfg->interface, cfg->skb_mode);
 err_prog:
 	free(xsk);
 	return NULL;
