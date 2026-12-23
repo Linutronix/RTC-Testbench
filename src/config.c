@@ -1795,6 +1795,23 @@ static bool config_sanity_check_mem_sizing(const struct traffic_class_config *co
 }
 
 /*
+ * Check an AF_XDP traffic class: the XDP modes, then the UMEM sizing. Only called for active
+ * classes that support AF_XDP (TC_XDP). The name is the prefix of the options of the class.
+ */
+static bool config_sanity_check_af_xdp(const struct traffic_class_config *conf, const char *name)
+{
+	if (conf->xdp_skb_mode && conf->xdp_zc_mode) {
+		fprintf(stderr,
+			"%sXdpSkbMode and %sXdpZcMode are mutually exclusive (generic XDP has no "
+			"zero-copy)!\n",
+			name, name);
+		return false;
+	}
+
+	return config_sanity_check_mem_sizing(conf, name);
+}
+
+/*
  * Perform configuration sanity checks. This includes:
  *   - Traffic classes
  *   - Frame lengths
@@ -2093,7 +2110,7 @@ bool config_sanity_check(bool mirror_enabled)
 		 * With AF_PACKET they do not apply: they are ignored.
 		 */
 		if ((BIT(i) & TC_XDP) && conf->socket_type == SOCKET_TYPE_AF_XDP) {
-			if (!config_sanity_check_mem_sizing(conf, name))
+			if (!config_sanity_check_af_xdp(conf, name))
 				return false;
 		}
 

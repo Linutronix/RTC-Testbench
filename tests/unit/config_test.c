@@ -1501,6 +1501,32 @@ static void test_defaults_pass_sanity_check(void __unused **state)
 	assert_true(config_sanity_check(false));
 }
 
+static void test_xdp_skb_and_zc_mode_exclusive(void __unused **state)
+{
+	assert_int_equal(config_set_defaults(false), 0);
+
+	/* Generic XDP (skb mode) has no zero-copy: both modes together are rejected. */
+	assert_int_equal(load_config("TsnHighEnabled: true\n"
+				     "TsnHighXdpSkbMode: true\n"
+				     "TsnHighXdpZcMode: true\n"),
+			 0);
+	assert_false(config_sanity_check(false));
+
+	/* skb mode alone, native copy mode and zero copy mode are fine. */
+	assert_int_equal(load_config("TsnHighXdpZcMode: false\n"), 0);
+	assert_true(config_sanity_check(false));
+	assert_int_equal(load_config("TsnHighXdpSkbMode: false\n"), 0);
+	assert_true(config_sanity_check(false));
+	assert_int_equal(load_config("TsnHighXdpZcMode: true\n"), 0);
+	assert_true(config_sanity_check(false));
+
+	/* Disabled classes are not checked. */
+	assert_int_equal(load_config("TsnHighXdpSkbMode: true\n"
+				     "TsnHighEnabled: false\n"),
+			 0);
+	assert_true(config_sanity_check(false));
+}
+
 static void test_num_frames_per_cycle_limit(void __unused **state)
 {
 	assert_int_equal(config_set_defaults(false), 0);
@@ -1628,6 +1654,8 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_nested_yaml_multiple_classes, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_string_default_is_replaced, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_defaults_pass_sanity_check, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_xdp_skb_and_zc_mode_exclusive, setup,
+						teardown),
 		cmocka_unit_test_setup_teardown(test_num_frames_per_cycle_limit, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_num_frames_per_cycle_limit_ethercat, setup,
 						teardown),

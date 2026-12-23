@@ -104,10 +104,10 @@ Possible parameters include:
 
    * - <Class>XdpSkbMode (Boolean)
      - Use XDP skb mode (for testing XDP code or driver implementation). Only AF_XDP traffic
-       classes.
+       classes. Mutually exclusive with ``XdpZcMode``: set ``XdpZcMode: false`` together with it.
 
    * - <Class>XdpZcMode (Boolean)
-     - Use XDP zero copy mode. Only AF_XDP traffic classes.
+     - Use XDP zero copy mode. Only AF_XDP traffic classes. Not combinable with ``XdpSkbMode``.
 
    * - <Class>XdpWakeupMode (Boolean)
      - Use XDP wakeup mode. Only AF_XDP traffic classes.
