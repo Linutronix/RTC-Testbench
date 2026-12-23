@@ -80,6 +80,7 @@ add_executable(reference
   src/udp_thread.c
   src/layer2_thread.c
   src/net.c
+  src/mem.c
   src/xdp.c
   src/tx_time.c
   src/security.c
@@ -109,6 +110,7 @@ add_executable(mirror
   src/udp_thread.c
   src/layer2_thread.c
   src/net.c
+  src/mem.c
   src/xdp.c
   src/tx_time.c
   src/security.c

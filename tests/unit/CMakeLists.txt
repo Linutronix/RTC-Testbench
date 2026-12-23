@@ -64,3 +64,24 @@ target_include_directories(sequence_counter_test PRIVATE
 target_link_libraries(sequence_counter_test ${CMOCKA_LIBRARIES})
 
 add_test(NAME sequence_counter_test COMMAND sequence_counter_test)
+
+add_executable(mem_test
+  mem_test.c
+  page_size_wrap.c
+  ${CMAKE_SOURCE_DIR}/src/mem.c)
+
+# Lets the test simulate other page sizes and allocation failures (see page_size_wrap.h).
+target_link_options(mem_test PRIVATE -Wl,--wrap=sysconf -Wl,--wrap=posix_memalign)
+
+target_compile_options(mem_test PRIVATE -Wall -Wextra -Wno-sign-compare -Wshadow -std=gnu99 -Wvla -Wmissing-prototypes)
+target_compile_definitions(mem_test PRIVATE -D_GNU_SOURCE)
+
+target_include_directories(mem_test PRIVATE
+  ${CMAKE_SOURCE_DIR}/src
+  ${PROJECT_BINARY_DIR}
+  ${CMOCKA_INCLUDE_DIRS})
+
+target_link_libraries(mem_test ${CMOCKA_LIBRARIES})
+
+add_test(NAME mem_test COMMAND mem_test)
+
