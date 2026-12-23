@@ -23,6 +23,7 @@
 #include <xdp/libxdp.h>
 #include <xdp/xsk.h>
 
+#include "mem.h"
 #include "security.h"
 #include "stat.h"
 
@@ -67,7 +68,7 @@ struct xsk_umem_info {
 	struct xsk_ring_prod fq;
 	struct xsk_ring_cons cq;
 	struct xsk_umem *umem;
-	void *buffer;
+	struct mem_pool pool;
 };
 
 struct xdp_tx_hwts {
@@ -91,6 +92,8 @@ struct xdp_socket {
 	bool busy_poll_mode;
 	bool tx_time_mode;
 	bool tx_hwtstamp_mode;
+	/* XdpUnalignedMode: AF_XDP unaligned mode (XDP_UMEM_UNALIGNED_CHUNK_FLAG) */
+	bool unaligned_mode;
 };
 
 struct xdp_config {
@@ -103,6 +106,13 @@ struct xdp_config {
 	bool busy_poll_mode;
 	bool tx_time_mode;
 	bool tx_hwtstamp_mode;
+	/* XdpUnalignedMode: AF_XDP unaligned mode (XDP_UMEM_UNALIGNED_CHUNK_FLAG) */
+	bool unaligned_mode;
+	size_t num_rx_descs;
+	size_t num_tx_descs;
+	size_t num_fill_descs;
+	size_t num_comp_descs;
+	struct mem_pool_config mem_cfg;
 };
 
 struct xdp_tx_time {

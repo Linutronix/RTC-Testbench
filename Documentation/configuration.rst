@@ -495,6 +495,46 @@ classes only:
 - The kernel counts the UMEM in chunks of ``MemChunkSize``, at most ``2^32 - 1`` of them:
   ``MemNumChunks x MemChunkAlignment / MemChunkSize`` must not exceed it.
 
+Each chunk holds one buffer, split into three areas, in this order: 1. headroom, 2. metadata and 3.
+data. Rx buffers have the layout that the kernel gives them, and Tx buffers are made to fit the
+same layout: the headroom, the metadata and the data have the same place in both directions, so
+that a buffer received can be transmitted as it is.
+
+.. code-block:: text
+
+     |<--------------------- Rx and Tx buffer: MemChunkSize bytes -------------------->|
+     +------------------------------------+-----------------+--------------------------+
+     |            1. HEADROOM             |   2. METADATA   |         3. DATA          |
+     +-------------------+----------------+-----------------+---------------+----------+
+     | MemBufferHeadroom |  XDP headroom  |  xdp_meta (Rx)  |     Frame     | Tailroom |
+     |     (H bytes)     |  (256 - meta)  | xsk_tx_metadata |   (desc len)  | (unused) |
+     |                   |                |       (Tx)      |               |          |
+     +-------------------+----------------+-----------------+---------------+----------+
+                         |<----- XDP_PACKET_HEADROOM ------>|
+     ^                   ^                ^                 ^               ^          ^
+     0                   H                                  H + 256                    MemChunkSize
+                                                            (desc addr)
+
+- Headroom: ``MemBufferHeadroom`` (``H``) bytes, not touched by the kernel, followed by the 256
+  bytes of ``XDP_PACKET_HEADROOM`` reserved by the kernel, minus the metadata.
+- Metadata: the last bytes of ``XDP_PACKET_HEADROOM``, directly in front of the frame. On Rx
+  ``struct xdp_meta``, the Rx timestamps, only in builds with ``RX_TIMESTAMP``: the XDP program
+  carves it out of the end of the XDP headroom, the frame does not move. On Tx ``struct
+  xsk_tx_metadata`` (24 bytes, or 16 bytes with kernel headers older than v6.15), the launch time
+  or the Tx timestamp request, only with ``TxTimeEnabled`` or ``TxTimeStampEnabled``: the kernel
+  finds it directly in front of the address of the Tx descriptor. Without metadata the area is
+  empty and the XDP headroom is 256 bytes.
+- Data: the frame at ``H + 256``, the address of the Rx or Tx descriptor, ``FrameLength`` bytes
+  on Tx. The rest of the chunk is unused.
+
+The Rx layout is the same in the zero-copy, the copy and the skb modes: in the last two the kernel
+copies the frame and its metadata into the same place of the chunk. The mirror transmits the
+received frames in place, from their Rx buffer, and writes the Tx metadata over the Rx metadata, in
+front of the frame.
+
+The options apply to the zero-copy, the copy and the skb (generic XDP) modes alike; in the last two
+the kernel copies frames into and out of the chunks of the same UMEM.
+
 Network interface configuration
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
