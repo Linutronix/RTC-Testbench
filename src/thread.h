@@ -22,7 +22,19 @@
 #include "stat.h"
 #include "xdp.h"
 
-#define MAX_FRAME_SIZE XDP_FRAME_SIZE
+/*
+ * Upper bound of a frame and size of one frame slot in the user space buffers (Tx / Rx frame
+ * arrays, mirror ring, stack copies) and limit of <Class>FrameLength. It is independent of the
+ * UMEM chunk size, which is checked against the frame length by config_sanity_check().
+ *
+ * FIXME: 4096 is kept temporarily. It was the fixed UMEM chunk size
+ * (XSK_UMEM__DEFAULT_FRAME_SIZE) from which this constant used to be derived. The hardcoded
+ * UMEM related sizes are now gone, and the value stays the same so that all the code paths do not
+ * have to be tested again with this change. Rely on the OS definition instead (e.g. ETH_FRAME_LEN
+ * plus the size of the VLAN header) and cross-check every value coming from the configuration
+ * options (<Class>FrameLength, ...) so that this limit is never exceeded.
+ */
+#define MAX_FRAME_SIZE 4096
 
 static inline unsigned char *frame_idx(unsigned char *frame_data, int idx)
 {

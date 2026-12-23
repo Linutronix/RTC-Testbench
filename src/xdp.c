@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause
 /*
  * Copyright (C) 2021-2026 Linutronix GmbH
+ * Copyright (C) 2026 Intel Corporation
  * Author Kurt Kanzenbach <kurt@linutronix.de>
+ * Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
  */
 
 #include <errno.h>
@@ -61,7 +63,7 @@ static void xdp_set_prog_bind_flags(struct bpf_object __unused *obj, unsigned in
 static void xdp_process_tx_timestamp(struct xdp_socket *xsk, uint32_t idx_cq)
 {
 	uint64_t addr = *xsk_ring_cons__comp_addr(&xsk->umem.cq, idx_cq);
-	unsigned char *data = xsk_umem__get_data(xsk->umem.buffer, addr);
+	unsigned char *data = xsk_umem__get_data(xsk->umem.pool.region.addr, addr);
 	struct round_trip_context *rtt = xsk->tx_hwts.rtt;
 	struct xsk_tx_metadata *meta =
 		(struct xsk_tx_metadata *)(data - sizeof(struct xsk_tx_metadata));
@@ -200,6 +202,7 @@ static int xdp_prog_init(const char *interface, const char *xdp_program, int skb
 	ret = xdp_program__attach(prog, if_index, xdp_flags(skb_mode), 0);
 	if (ret) {
 		fprintf(stderr, "xdp_program__attach() failed\n");
+		xdp_program__close(prog);
 		return -EINVAL;
 	}
 
@@ -208,6 +211,8 @@ static int xdp_prog_init(const char *interface, const char *xdp_program, int skb
 	xdp_init.xsks_map = bpf_map__fd(map);
 	if (xdp_init.xsks_map < 0) {
 		fprintf(stderr, "No xsks_map found!\n");
+		xdp_program__detach(prog, if_index, xdp_flags(skb_mode), 0);
+		xdp_program__close(prog);
 		return -EINVAL;
 	}
 
@@ -284,149 +289,208 @@ static int xdp_configure_socket_options(struct xdp_socket *xsk, bool busy_poll_m
 	return ret;
 }
 
-static int xdp_umem_create(struct xdp_socket *xsk, bool tx_time_mode, bool tx_hwtstamp_mode)
+static void xdp_umem_hint(int ret, const struct xdp_config *xdp_cfg)
 {
-	void *buffer = NULL;
+	if (ret != -EINVAL)
+		return;
+
+	/*
+	 * The kernel limits the headroom to chunk_size - XDP_PACKET_HEADROOM (256) -
+	 * SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) - 128 (net/xdp/xdp_umem.c), which depends
+	 * on the kernel configuration and is not checked when the configuration is loaded.
+	 */
+	fprintf(stderr,
+		"The kernel refused the UMEM layout (chunk size %zu, headroom %zu): the headroom "
+		"may exceed the kernel limit of about chunk size - 704 bytes!\n",
+		xdp_cfg->mem_cfg.chunk_size, xdp_cfg->mem_cfg.buffer_headroom);
+}
+
+static void xdp_bind_hint(int ret, const struct xdp_config *xdp_cfg)
+{
+	if (ret != -EINVAL || !xdp_cfg->zero_copy_mode)
+		return;
+
+	/*
+	 * In zero-copy mode the kernel requires that a received frame of the size of the MTU plus
+	 * 26 bytes fits into the Rx part of a chunk: chunk size - XDP_PACKET_HEADROOM (256) -
+	 * headroom, rounded down to a multiple of 128 (net/xdp/xsk_buff_pool.c, xp_assign_dev()).
+	 * It depends on the MTU of the interface, so it is not checked when the configuration is
+	 * loaded.
+	 */
+	fprintf(stderr,
+		"The kernel refused to bind the zero-copy socket (chunk size %zu, headroom %zu): "
+		"the Rx part of a chunk (chunk size - 256 - headroom, rounded down to 128) may be "
+		"smaller than the MTU of %s plus 26 bytes!\n",
+		xdp_cfg->mem_cfg.chunk_size, xdp_cfg->mem_cfg.buffer_headroom, xdp_cfg->interface);
+}
+
+static int xdp_umem_create(struct xdp_socket *xsk, const struct xdp_config *xdp_cfg)
+{
+	uint32_t umem_flags = 0;
 	int ret;
 
-	/* Allocate user space memory for xdp frames */
-	ret = posix_memalign(&buffer, sysconf(_SC_PAGE_SIZE), XDP_NUM_FRAMES * XDP_FRAME_SIZE);
+	/* Allocate UMEM pool with configured chunk/data sizes and alignments */
+	ret = mem_pool_create(&xsk->umem.pool, &xdp_cfg->mem_cfg);
 	if (ret) {
-		fprintf(stderr, "posix_memalign() failed\n");
-		return -ENOMEM;
+		fprintf(stderr, "mem_pool_create() failed: %s\n", strerror(-ret));
+		return ret;
 	}
-	memset(buffer, '\0', XDP_NUM_FRAMES * XDP_FRAME_SIZE);
+
+	if (xdp_cfg->unaligned_mode)
+		umem_flags |= XDP_UMEM_UNALIGNED_CHUNK_FLAG;
 
 	/*
 	 * libxdp >= 1.5.0 supports Tx metadata via xsk_umem__create_opts().
 	 * Enable metadata if either tx_time_mode or tx_hwtstamp_mode is true.
 	 */
 #if defined(HAVE_XDP_TX_TIME) || defined(TX_TIMESTAMP)
-	bool use_tx_metadata = tx_time_mode || tx_hwtstamp_mode;
+	bool use_tx_metadata = xdp_cfg->tx_time_mode || xdp_cfg->tx_hwtstamp_mode;
+
+	if (use_tx_metadata)
+		umem_flags |= XDP_UMEM_TX_METADATA_LEN;
 
 	DECLARE_LIBXDP_OPTS(
-		xsk_umem_opts, cfg, .size = XDP_NUM_FRAMES * XDP_FRAME_SIZE,
-		.fill_size = XSK_RING_PROD__DEFAULT_NUM_DESCS,
-		.comp_size = XSK_RING_CONS__DEFAULT_NUM_DESCS, .frame_size = XDP_FRAME_SIZE,
-		.frame_headroom = XSK_UMEM__DEFAULT_FRAME_HEADROOM,
+		xsk_umem_opts, umem_opts, .size = xsk->umem.pool.region.size,
+		.fill_size = xdp_cfg->num_fill_descs, .comp_size = xdp_cfg->num_comp_descs,
+		.frame_size = xdp_cfg->mem_cfg.chunk_size,
+		.frame_headroom = xdp_cfg->mem_cfg.buffer_headroom,
 		/* struct xsk_tx_metadata contains all AF_XDP offload requests. */
-		.flags = use_tx_metadata ? XDP_UMEM_TX_METADATA_LEN : 0,
+		.flags = umem_flags,
 		.tx_metadata_len = use_tx_metadata ? sizeof(struct xsk_tx_metadata) : 0, );
 
-	xsk->umem.umem = xsk_umem__create_opts(buffer, &xsk->umem.fq, &xsk->umem.cq, &cfg);
+	xsk->umem.umem = xsk_umem__create_opts(xsk->umem.pool.region.addr, &xsk->umem.fq,
+					       &xsk->umem.cq, &umem_opts);
 	if (!xsk->umem.umem) {
 		ret = -errno;
 		fprintf(stderr, "xsk_umem__create_opts() failed: %s\n", strerror(-ret));
+		/*
+		 * Diagnostic only, changes no state: if the kernel refused the UMEM with -EINVAL,
+		 * print that the configured buffer headroom may exceed the kernel limit for the
+		 * chunk size (not checked when the configuration is loaded). Other errors: silent.
+		 */
+		xdp_umem_hint(ret, xdp_cfg);
 		goto err;
 	}
 #else
-	struct xsk_umem_config cfg = {
-		.fill_size = XSK_RING_PROD__DEFAULT_NUM_DESCS,
-		.comp_size = XSK_RING_CONS__DEFAULT_NUM_DESCS,
-		.frame_size = XDP_FRAME_SIZE,
-		.frame_headroom = XSK_UMEM__DEFAULT_FRAME_HEADROOM,
-		.flags = 0,
+	struct xsk_umem_config umem_cfg = {
+		.fill_size = xdp_cfg->num_fill_descs,
+		.comp_size = xdp_cfg->num_comp_descs,
+		.frame_size = xdp_cfg->mem_cfg.chunk_size,
+		.frame_headroom = xdp_cfg->mem_cfg.buffer_headroom,
+		.flags = umem_flags,
 	};
 
-	ret = xsk_umem__create(&xsk->umem.umem, buffer, XDP_NUM_FRAMES * XDP_FRAME_SIZE,
-			       &xsk->umem.fq, &xsk->umem.cq, &cfg);
+	ret = xsk_umem__create(&xsk->umem.umem, xsk->umem.pool.region.addr,
+			       xsk->umem.pool.region.size, &xsk->umem.fq, &xsk->umem.cq, &umem_cfg);
 	if (ret) {
 		fprintf(stderr, "xsk_umem__create() failed: %s\n", strerror(-ret));
+		/*
+		 * Diagnostic only, changes no state: if the kernel refused the UMEM with -EINVAL,
+		 * print that the configured buffer headroom may exceed the kernel limit for the
+		 * chunk size (not checked when the configuration is loaded). Other errors: silent.
+		 */
+		xdp_umem_hint(ret, xdp_cfg);
 		goto err;
 	}
 #endif
 
-	xsk->umem.buffer = buffer;
-	xsk->tx_time_mode = tx_time_mode;
-	xsk->tx_hwtstamp_mode = tx_hwtstamp_mode;
+	xsk->tx_time_mode = xdp_cfg->tx_time_mode;
+	xsk->tx_hwtstamp_mode = xdp_cfg->tx_hwtstamp_mode;
 	return 0;
 
 err:
-	free(buffer);
+	mem_pool_destroy(&xsk->umem.pool);
 	return ret;
 }
 
-struct xdp_socket *xdp_open_socket(const char *interface, const char *xdp_program, int queue,
-				   bool skb_mode, bool zero_copy_mode, bool wakeup_mode,
-				   bool busy_poll_mode, bool tx_time_mode, bool tx_hwtstamp_mode)
+struct xdp_socket *xdp_open_socket(const struct xdp_config *cfg)
 {
 	struct xsk_socket_config xsk_cfg;
 	struct xdp_socket *xsk;
-	int ret, i, fd;
-	uint32_t idx;
+	uint32_t idx = 0, slots;
+	size_t i;
+	int ret, fd;
+
+	if (!cfg)
+		return NULL;
 
 	xsk = calloc(1, sizeof(*xsk));
 	if (!xsk)
 		return NULL;
 
-	ret = xdp_prog_init(interface, xdp_program, skb_mode);
+	xsk->unaligned_mode = cfg->unaligned_mode;
+
+	ret = xdp_prog_init(cfg->interface, cfg->xdp_program, cfg->skb_mode);
 	if (ret)
 		goto err_prog;
 
 #ifdef TX_TIMESTAMP
 	/* Enable HW TX timestamping if requested */
-	if (tx_hwtstamp_mode) {
-		ret = enable_hw_tx_timestamping(interface);
+	if (cfg->tx_hwtstamp_mode) {
+		ret = enable_hw_tx_timestamping(cfg->interface);
 		if (ret) {
-			fprintf(stderr, "Failed to enable HW TX timestamping on %s!\n", interface);
+			fprintf(stderr, "Failed to enable HW TX timestamping on %s!\n",
+				cfg->interface);
 			goto err_hw_ts;
 		}
 	}
 #endif
 
 	/* Allocate and register AF_XDP umem area */
-	ret = xdp_umem_create(xsk, tx_time_mode, tx_hwtstamp_mode);
+	ret = xdp_umem_create(xsk, cfg);
 	if (ret) {
 		fprintf(stderr, "Failed to allocate AF_XDP UMEM area!\n");
 		goto err_umem;
 	}
 
-	/* Add some buffers */
-	ret = xsk_ring_prod__reserve(&xsk->umem.fq, XSK_RING_PROD__DEFAULT_NUM_DESCS, &idx);
-	if (ret != XSK_RING_PROD__DEFAULT_NUM_DESCS) {
+	/* Populate fill queue with Rx UMEM chunks */
+	slots = xsk_ring_prod__reserve(&xsk->umem.fq, cfg->num_fill_descs, &idx);
+	if (slots != cfg->num_fill_descs) {
 		fprintf(stderr, "xsk_ring_prod__reserve() failed\n");
 		goto err_reserve;
 	}
 
-	for (i = 0; i < XSK_RING_PROD__DEFAULT_NUM_DESCS; i++) {
-		*xsk_ring_prod__fill_addr(&xsk->umem.fq, idx) = i * XDP_FRAME_SIZE;
-
-		/* Reserve space for Tx Meta Data on retransmit. */
-#if defined(HAVE_XDP_TX_TIME) || defined(TX_TIMESTAMP)
-		if (tx_time_mode || tx_hwtstamp_mode)
-			*xsk_ring_prod__fill_addr(&xsk->umem.fq, idx) +=
-				sizeof(struct xsk_tx_metadata);
-#endif
+	for (i = 0; i < cfg->num_fill_descs; i++) {
+		*xsk_ring_prod__fill_addr(&xsk->umem.fq, idx) =
+			mem_pool_chunk_offset(&xsk->umem.pool, i);
 		idx++;
 	}
 
-	xsk_ring_prod__submit(&xsk->umem.fq, XSK_RING_PROD__DEFAULT_NUM_DESCS);
+	xsk_ring_prod__submit(&xsk->umem.fq, cfg->num_fill_descs);
 
 	/* Create XDP socket */
-	xsk_cfg.rx_size = XSK_RING_CONS__DEFAULT_NUM_DESCS;
-	xsk_cfg.tx_size = XSK_RING_PROD__DEFAULT_NUM_DESCS;
+	xsk_cfg.rx_size = cfg->num_rx_descs;
+	xsk_cfg.tx_size = cfg->num_tx_descs;
 	xsk_cfg.libbpf_flags = XSK_LIBBPF_FLAGS__INHIBIT_PROG_LOAD;
-	xsk_cfg.xdp_flags = skb_mode ? XDP_FLAGS_SKB_MODE : XDP_FLAGS_DRV_MODE;
-	xsk_cfg.bind_flags = wakeup_mode ? XDP_USE_NEED_WAKEUP : 0;
-	xsk_cfg.bind_flags |= zero_copy_mode ? XDP_ZEROCOPY : XDP_COPY;
+	xsk_cfg.xdp_flags = cfg->skb_mode ? XDP_FLAGS_SKB_MODE : XDP_FLAGS_DRV_MODE;
+	xsk_cfg.bind_flags = cfg->wakeup_mode ? XDP_USE_NEED_WAKEUP : 0;
+	xsk_cfg.bind_flags |= cfg->zero_copy_mode ? XDP_ZEROCOPY : XDP_COPY;
 
-	ret = xsk_socket__create(&xsk->xsk, interface, queue, xsk->umem.umem, &xsk->rx, &xsk->tx,
-				 &xsk_cfg);
+	ret = xsk_socket__create(&xsk->xsk, cfg->interface, cfg->queue, xsk->umem.umem, &xsk->rx,
+				 &xsk->tx, &xsk_cfg);
 	if (ret) {
 		fprintf(stderr, "xsk_socket__create() failed: %s\n", strerror(-ret));
+		/*
+		 * Diagnostic only, changes no state: if the kernel refused to bind a zero-copy
+		 * socket with -EINVAL, print that the Rx part of the chunk (chunk size - 256 -
+		 * headroom, rounded down to 128) may be smaller than the MTU plus 26 bytes (depends
+		 * on the interface MTU, not checked when the configuration is loaded). Other errors
+		 * and the copy / skb modes: silent.
+		 */
+		xdp_bind_hint(ret, cfg);
 		goto err_socket;
 	}
 
 	/* Add xsk into xsks_map */
 	fd = xsk_socket__fd(xsk->xsk);
-	ret = bpf_map_update_elem(xdp_init.xsks_map, &queue, &fd, 0);
+	ret = bpf_map_update_elem(xdp_init.xsks_map, &cfg->queue, &fd, 0);
 	if (ret) {
 		fprintf(stderr, "bpf_map_update_elem() failed: %s\n", strerror(-ret));
 		goto err_xsksmap;
 	}
 
 	/* Set socket options */
-	ret = xdp_configure_socket_options(xsk, busy_poll_mode);
+	ret = xdp_configure_socket_options(xsk, cfg->busy_poll_mode);
 	if (ret) {
 		fprintf(stderr, "Failed to configure busy polling!\n");
 		goto err_conf;
@@ -440,12 +504,12 @@ err_xsksmap:
 err_socket:
 err_reserve:
 	xsk_umem__delete(xsk->umem.umem);
-	free(xsk->umem.buffer);
+	mem_pool_destroy(&xsk->umem.pool);
 err_umem:
 #ifdef TX_TIMESTAMP
 err_hw_ts:
 #endif
-	xdp_prog_exit(interface, skb_mode);
+	xdp_prog_exit(cfg->interface, cfg->skb_mode);
 err_prog:
 	free(xsk);
 	return NULL;
@@ -461,7 +525,7 @@ void xdp_close_socket(struct xdp_socket *xsk, const char *interface, bool skb_mo
 
 	xdp_prog_exit(interface, skb_mode);
 
-	free(xsk->umem.buffer);
+	mem_pool_destroy(&xsk->umem.pool);
 	free(xsk);
 }
 
@@ -526,7 +590,7 @@ void xdp_complete_tx(struct xdp_socket *xsk)
 		/* Process all TX completions */
 		for (i = 0; i < received; ++i) {
 			uint64_t addr = *xsk_ring_cons__comp_addr(&xsk->umem.cq, idx_cq + i);
-			unsigned char *data = xsk_umem__get_data(xsk->umem.buffer, addr);
+			unsigned char *data = xsk_umem__get_data(xsk->umem.pool.region.addr, addr);
 			struct xsk_tx_metadata *meta =
 				(struct xsk_tx_metadata *)(data - sizeof(struct xsk_tx_metadata));
 
@@ -559,11 +623,14 @@ void xdp_complete_tx(struct xdp_socket *xsk)
 
 	/*
 	 * Use explicit indexing to avoid re-reading comp[0], which was already accessed for HW
-	 * timestamping
+	 * timestamping. Strip any RX headroom offset back to the chunk base before refilling fq,
+	 * because the AF_XDP unaligned mode uses fill addresses literally rather than masking them.
 	 */
 	for (i = 0; i < received; ++i) {
 		uint64_t addr = *xsk_ring_cons__comp_addr(&xsk->umem.cq, idx_cq + i);
-		*xsk_ring_prod__fill_addr(&xsk->umem.fq, idx_fq + i) = addr;
+
+		*xsk_ring_prod__fill_addr(&xsk->umem.fq, idx_fq + i) =
+			mem_pool_chunk_base(&xsk->umem.pool, addr);
 	}
 
 	xsk_ring_prod__submit(&xsk->umem.fq, received);
@@ -573,21 +640,19 @@ void xdp_complete_tx(struct xdp_socket *xsk)
 
 static unsigned char *xdp_prepare_tx_desc(struct xdp_socket *xsk, struct xdp_desc *tx_desc,
 					  const struct xdp_tx_time __unused *tx_time,
-					  int __unused i, bool __unused want_hw_timestamp,
-					  bool __unused tx)
+					  int __unused i, bool __unused want_hw_timestamp, bool tx)
 {
 	unsigned char *data;
+
+	if (tx)
+		tx_desc->addr += xsk->umem.pool.data_offset;
 
 #if defined(HAVE_XDP_TX_TIME) || defined(TX_TIMESTAMP)
 	/* Add Tx Time or Tx HW Timestamp request if supported */
 	if (xsk->tx_time_mode || xsk->tx_hwtstamp_mode) {
 		struct xsk_tx_metadata *meta;
 
-		/* Reserve meta data space for Tx Time and Tx HW Timestamp */
-		if (tx)
-			tx_desc->addr += sizeof(struct xsk_tx_metadata);
-
-		data = xsk_umem__get_data(xsk->umem.buffer, tx_desc->addr);
+		data = xsk_umem__get_data(xsk->umem.pool.region.addr, tx_desc->addr);
 		meta = (struct xsk_tx_metadata *)(data - sizeof(struct xsk_tx_metadata));
 
 		/* Zero out entire metadata struct before filling */
@@ -617,10 +682,10 @@ static unsigned char *xdp_prepare_tx_desc(struct xdp_socket *xsk, struct xdp_des
 #endif
 		tx_desc->options |= XDP_TX_METADATA;
 	} else {
-		data = xsk_umem__get_data(xsk->umem.buffer, tx_desc->addr);
+		data = xsk_umem__get_data(xsk->umem.pool.region.addr, tx_desc->addr);
 	}
 #else
-	data = xsk_umem__get_data(xsk->umem.buffer, tx_desc->addr);
+	data = xsk_umem__get_data(xsk->umem.pool.region.addr, tx_desc->addr);
 #endif
 
 	return data;
@@ -656,12 +721,16 @@ void xdp_gen_and_send_frames(struct xdp_socket *xsk, const struct xdp_gen_config
 		unsigned char *data;
 		int ret;
 
-		tx_desc->addr = *xdp->frame_number * XDP_FRAME_SIZE;
+		/*
+		 * The frame number is the UMEM chunk of the frame. The Tx chunks follow the Rx
+		 * chunks: after the last chunk of the UMEM, start again from the first Tx chunk.
+		 */
+		tx_desc->addr = mem_pool_chunk_offset(&xsk->umem.pool, *xdp->frame_number);
 		tx_desc->len = xdp->frame_length;
 
 		*xdp->frame_number += 1;
-		*xdp->frame_number = (*xdp->frame_number % XSK_RING_CONS__DEFAULT_NUM_DESCS) +
-				     XSK_RING_PROD__DEFAULT_NUM_DESCS;
+		if (*xdp->frame_number == xsk->umem.pool.total_chunks)
+			*xdp->frame_number = xsk->umem.pool.cfg.num_rx_chunks;
 
 		/* Get frame and prepare it */
 		data = xdp_prepare_tx_desc(xsk, tx_desc, xdp->tx_time, i,
@@ -819,14 +888,17 @@ unsigned int xdp_receive_frames(struct xdp_socket *xsk, size_t frame_length, boo
 
 		/* Parse it */
 		addr = xsk_umem__add_offset_to_addr(addr);
-		packet = xsk_umem__get_data(xsk->umem.buffer, addr);
+		packet = xsk_umem__get_data(xsk->umem.pool.region.addr, addr);
 		receive_function(data, packet, len);
 
 		if (mirror_enabled) {
 			struct xdp_desc *tx_desc = xsk_ring_prod__tx_desc(&xsk->tx, idx_tx++);
 
-			/* Store received frame in Tx ring */
-			tx_desc->addr = orig;
+			/*
+			 * Use addr (base + headroom offset) rather than orig so mirror Tx works in
+			 * both the AF_XDP aligned and unaligned modes.
+			 */
+			tx_desc->addr = addr;
 			tx_desc->len = frame_length;
 
 			/* Prepare tx desc with Tx Time or Tx HW timestamp */

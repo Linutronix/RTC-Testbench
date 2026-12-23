@@ -18,7 +18,7 @@ GenericL2:
   GenericL2Name: OpcUa
   GenericL2Enabled: true
   GenericL2SocketType: AF_XDP
-  GenericL2XdpSkbMode: true
+  GenericL2XdpSkbMode: false
   GenericL2XdpZcMode: true
   GenericL2XdpWakeupMode: true
   GenericL2TxTimeEnabled: false

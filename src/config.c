@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause
 /*
  * Copyright (C) 2020-2026 Linutronix GmbH
+ * Copyright (C) 2026 Intel Corporation
  * Author Kurt Kanzenbach <kurt@linutronix.de>
+ * Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
  */
 
 #include <errno.h>
@@ -15,11 +17,13 @@
 #include <linux/if_ether.h>
 
 #include "config.h"
+#include "mem.h"
 #include "net_def.h"
 #include "security.h"
 #include "stat.h"
 #include "thread.h"
 #include "utils.h"
+#include "xdp.h"
 
 #include "dcp_thread.h"
 #include "layer2_thread.h"
@@ -76,6 +80,84 @@ static const struct config_app_option global_options[] = {
 	APP_STRING_OPTION("LogJsonMeasurementName", log_json_measurement_name),
 };
 
+/*
+ * Checks of the UMEM sizing options, run when they are parsed: the rules of a single option. The
+ * rules between several options are checked by config_sanity_check_mem_sizing(). The messages
+ * state the requirements, so that a wrong value can be corrected from them.
+ */
+static bool config_check_chunk_size(const char *key, size_t value)
+{
+	const size_t page_size = mem_get_base_page_size();
+
+	/* Chunks cannot cross or waste fractional base pages. */
+	if (mem_is_power_of_two(value) && value >= XDP_MIN_CHUNK_SIZE && value <= page_size)
+		return true;
+
+	fprintf(stderr,
+		"The value for '%s' (%zu bytes) is invalid: it must be a power of 2 from %uKiB to "
+		"the base page size (%zuKiB), e.g. 4KiB!\n",
+		key, value, XDP_MIN_CHUNK_SIZE / 1024, page_size / 1024);
+	return false;
+}
+
+static bool config_check_num_chunks(const char *key, size_t value)
+{
+	/* The kernel counts the chunks of a UMEM in 32 bits (net/xdp/xdp_umem.c). */
+	if (value >= 1 && value <= UINT32_MAX)
+		return true;
+
+	fprintf(stderr,
+		"The value for '%s' (%zu) is invalid: it must be a number of chunks from 1 to "
+		"%" PRIu32 ", e.g. 8192!\n",
+		key, value, UINT32_MAX);
+	return false;
+}
+
+static bool config_check_chunk_alignment(const char *key, size_t value)
+{
+	const size_t page_size = mem_get_base_page_size();
+
+	if (mem_is_power_of_two(value) && value <= page_size)
+		return true;
+
+	fprintf(stderr,
+		"The value for '%s' (%zu bytes) is invalid: it must be a power of 2 of at most the "
+		"base page size (%zuKiB), and not below the chunk size, e.g. 4KiB!\n",
+		key, value, page_size / 1024);
+	return false;
+}
+
+static bool config_check_buffer_headroom(const char *key, size_t value)
+{
+	const size_t page_size = mem_get_base_page_size();
+
+	/* A chunk is at most a base page, it holds the headroom and XDP_PACKET_HEADROOM. */
+	if (value <= page_size - XDP_PACKET_HEADROOM)
+		return true;
+
+	fprintf(stderr,
+		"The value for '%s' (%zu) is invalid: it must be a number of bytes of at most %zu "
+		"(the base page size - %u), and leave room for %u bytes and the frame in the "
+		"chunk, "
+		"e.g. 0!\n",
+		key, value, page_size - XDP_PACKET_HEADROOM, XDP_PACKET_HEADROOM,
+		XDP_PACKET_HEADROOM);
+	return false;
+}
+
+static bool config_check_num_descs(const char *key, size_t value)
+{
+	/* The kernel takes ring sizes that are powers of 2 of 32 bits (net/xdp/xsk.c). */
+	if (mem_is_power_of_two(value) && value <= UINT32_MAX)
+		return true;
+
+	fprintf(stderr,
+		"The value for '%s' (%zu) is invalid: it must be a power of 2 from 1 to %" PRIu32
+		", e.g. 4096!\n",
+		key, value, (uint32_t)1 << 31);
+	return false;
+}
+
 static const struct config_class_option class_options[] = {
 	CLASS_OPTION("Enabled", enabled, CONFIG_TYPE_BOOL, TC_ALL),
 	CLASS_OPTION("SocketType", socket_type, CONFIG_TYPE_SOCKET_TYPE, TC_ALL),
@@ -86,6 +168,26 @@ static const struct config_class_option class_options[] = {
 	CLASS_OPTION("XdpWakeupMode", xdp_wakeup_mode, CONFIG_TYPE_BOOL, TC_XDP),
 	CLASS_OPTION("XdpBusyPollMode", xdp_busy_poll_mode, CONFIG_TYPE_BOOL, TC_XDP),
 	CLASS_OPTION("TxTimeStampEnabled", tx_hwtstamp_enabled, CONFIG_TYPE_BOOL, TC_XDP),
+
+	/* AF_XDP UMEM options: the sizing options, then XdpUnalignedMode, which is not one of them
+	 */
+	CLASS_CHECKED_OPTION("MemChunkSize", mem_chunk_size, CONFIG_TYPE_MEM_SIZE, TC_XDP,
+			     config_check_chunk_size),
+	CLASS_CHECKED_OPTION("MemNumChunks", mem_num_chunks, CONFIG_TYPE_SIZE, TC_XDP,
+			     config_check_num_chunks),
+	CLASS_CHECKED_OPTION("MemChunkAlignment", mem_chunk_alignment, CONFIG_TYPE_MEM_SIZE, TC_XDP,
+			     config_check_chunk_alignment),
+	CLASS_CHECKED_OPTION("MemBufferHeadroom", mem_buffer_headroom, CONFIG_TYPE_SIZE, TC_XDP,
+			     config_check_buffer_headroom),
+	CLASS_CHECKED_OPTION("XdpNumFillDescs", xdp_num_fill_descs, CONFIG_TYPE_SIZE, TC_XDP,
+			     config_check_num_descs),
+	CLASS_CHECKED_OPTION("XdpNumRxDescs", xdp_num_rx_descs, CONFIG_TYPE_SIZE, TC_XDP,
+			     config_check_num_descs),
+	CLASS_CHECKED_OPTION("XdpNumTxDescs", xdp_num_tx_descs, CONFIG_TYPE_SIZE, TC_XDP,
+			     config_check_num_descs),
+	CLASS_CHECKED_OPTION("XdpNumCompDescs", xdp_num_comp_descs, CONFIG_TYPE_SIZE, TC_XDP,
+			     config_check_num_descs),
+	CLASS_OPTION("XdpUnalignedMode", xdp_unaligned_mode, CONFIG_TYPE_BOOL, TC_XDP),
 
 	/* TxTime options */
 	CLASS_OPTION("TxTimeEnabled", tx_time_enabled, CONFIG_TYPE_BOOL, TC_TXTIME),
@@ -251,6 +353,48 @@ static int config_parse_ulong(const char *value, unsigned long long *ret)
 	return 0;
 }
 
+/* Memory size: a number followed by one of the units KiB, MiB or GiB (no bare byte counts). */
+static int config_parse_mem_size(const char *value, size_t *ret)
+{
+	unsigned long long number, mult, bytes;
+	const char *p = value;
+	char *endptr;
+
+	/*
+	 * strtoull() accepts a leading minus sign and negates the result as an unsigned value, so
+	 * "-1" would become ULLONG_MAX without an error: reject negative numbers before parsing.
+	 */
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (*p == '-')
+		return -ERANGE;
+
+	errno = 0;
+	number = strtoull(value, &endptr, 10);
+	if (errno != 0 || endptr == value)
+		return -ERANGE;
+
+	if (!strcmp(endptr, "KiB"))
+		mult = 1024ULL;
+	else if (!strcmp(endptr, "MiB"))
+		mult = 1024ULL * 1024ULL;
+	else if (!strcmp(endptr, "GiB"))
+		mult = 1024ULL * 1024ULL * 1024ULL;
+	else
+		return -EINVAL;
+
+	/*
+	 * The number in front of the unit is not bounded: the product can still overflow. The
+	 * comparison with SIZE_MAX cannot be true where size_t is 64 bits wide, but it is where it
+	 * is 32 bits wide.
+	 */
+	if (__builtin_mul_overflow(number, mult, &bytes) || bytes > SIZE_MAX)
+		return -ERANGE;
+
+	*ret = (size_t)bytes;
+	return 0;
+}
+
 static int config_parse_time(const char *value, uint64_t *ret)
 {
 	unsigned long long tmp;
@@ -410,7 +554,10 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		bool result;
 
 		if (config_parse_bool(value, &result)) {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be true, false, 1 or "
+				"0!\n",
+				value, key);
 			return -EINVAL;
 		}
 
@@ -421,7 +568,10 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		long result;
 
 		if (config_parse_int(value, &result)) {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a decimal "
+				"integer!\n",
+				value, key);
 			return -EINVAL;
 		}
 
@@ -432,7 +582,11 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		unsigned long long result;
 
 		if (config_parse_ulong(value, &result)) {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a non-negative "
+				"decimal "
+				"integer of 64 bits!\n",
+				value, key);
 			return -EINVAL;
 		}
 
@@ -443,9 +597,38 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		unsigned long long result;
 
 		if (config_parse_ulong(value, &result)) {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a non-negative "
+				"decimal "
+				"integer, without unit!\n",
+				value, key);
 			return -EINVAL;
 		}
+
+		if (opt->check && !opt->check(key, result))
+			return -EINVAL;
+
+		*(size_t *)(base + opt->offset) = result;
+		break;
+	}
+	case CONFIG_TYPE_MEM_SIZE: {
+		size_t result;
+
+		if (config_parse_mem_size(value, &result)) {
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a non-negative "
+				"integer "
+				"followed by KiB, MiB or GiB, without space, e.g. 4KiB!\n",
+				value, key);
+			return -EINVAL;
+		}
+
+		/*
+		 * Every MEM_SIZE option has a check today. The condition keeps the table driven
+		 * code working for an option that has none.
+		 */
+		if (opt->check && !opt->check(key, result))
+			return -EINVAL;
 
 		*(size_t *)(base + opt->offset) = result;
 		break;
@@ -454,7 +637,11 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		uint64_t result;
 
 		if (config_parse_time(value, &result)) {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a non-negative "
+				"integer "
+				"of nanoseconds, or followed by s, ms or us, e.g. 1ms!\n",
+				value, key);
 			return -EINVAL;
 		}
 
@@ -508,7 +695,11 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		errno = 0;
 		tmp = strtoul(value, &endptr, 16);
 		if (errno != 0 || endptr == value || *endptr != '\0') {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a hexadecimal "
+				"number, "
+				"e.g. 0x8892!\n",
+				value, key);
 			return -EINVAL;
 		}
 
@@ -554,7 +745,11 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		int *num = (int *)(base + opt->length_offset);
 
 		if (config_parse_cpu_list(value, cpus, WORKLOAD_MAX, num)) {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a list of 1 to %d "
+				"CPU "
+				"numbers separated by spaces or commas, e.g. 2,3!\n",
+				value, key, WORKLOAD_MAX);
 			return -EINVAL;
 		}
 
@@ -815,7 +1010,25 @@ static void config_print_value(const struct config_app_option *opt, const void *
 	case CONFIG_TYPE_SIZE: {
 		size_t value = *(size_t *)(base + opt->offset);
 
-		printf("%zu\n", value);
+		/*
+		 * Only the UMEM sizing options can be unset (CONFIG_MEM_UNSET), the other size
+		 * options always hold a value: when unset, config_resolve_xdp_mem() applies the
+		 * default UMEM sizing.
+		 */
+		if (value == CONFIG_MEM_UNSET)
+			printf("Not set (the default UMEM sizing applies)\n");
+		else
+			printf("%zu\n", value);
+		break;
+	}
+	case CONFIG_TYPE_MEM_SIZE: {
+		size_t value = *(size_t *)(base + opt->offset);
+
+		/* In KiB, as the option takes it: the parser only accepts multiples of 1 KiB. */
+		if (value == CONFIG_MEM_UNSET)
+			printf("Not set (the default UMEM sizing applies)\n");
+		else
+			printf("%zuKiB\n", value / 1024);
 		break;
 	}
 	case CONFIG_TYPE_INTERFACE: {
@@ -941,6 +1154,139 @@ void config_print_values(void)
 	config_print_separator();
 	config_print_globals();
 	config_print_tcs();
+}
+
+/*
+ * A missing build support for TxTimeEnabled or TxTimeStampEnabled does not get here: the
+ * configuration is rejected by config_sanity_check() before.
+ */
+static size_t config_xdp_tx_metadata_len(const struct traffic_class_config *conf)
+{
+#if defined(HAVE_XDP_TX_TIME) || defined(TX_TIMESTAMP)
+	if (conf->tx_time_enabled || conf->tx_hwtstamp_enabled)
+		return sizeof(struct xsk_tx_metadata);
+#else
+	(void)conf;
+#endif
+	return 0;
+}
+
+/* A UMEM sizing option of a traffic class: its name and its value, CONFIG_MEM_UNSET if not set. */
+struct config_mem_sizing_option {
+	const char *option;
+	size_t value;
+};
+
+#define CONFIG_MEM_NUM_SIZING_OPTIONS 8
+
+/* The UMEM sizing options of a traffic class, in the order of the documentation. */
+static void config_mem_sizing_options(const struct traffic_class_config *conf,
+				      struct config_mem_sizing_option *opts)
+{
+	const struct config_mem_sizing_option sizing[CONFIG_MEM_NUM_SIZING_OPTIONS] = {
+		{"MemChunkSize", conf->mem_chunk_size},
+		{"MemNumChunks", conf->mem_num_chunks},
+		{"MemChunkAlignment", conf->mem_chunk_alignment},
+		{"MemBufferHeadroom", conf->mem_buffer_headroom},
+		{"XdpNumFillDescs", conf->xdp_num_fill_descs},
+		{"XdpNumRxDescs", conf->xdp_num_rx_descs},
+		{"XdpNumTxDescs", conf->xdp_num_tx_descs},
+		{"XdpNumCompDescs", conf->xdp_num_comp_descs},
+	};
+
+	memcpy(opts, sizing, sizeof(sizing));
+}
+
+enum config_mem_sizing {
+	/* None of the UMEM sizing options is set: the default sizing applies. */
+	CONFIG_MEM_SIZING_DEFAULT,
+	/* All of them are set: they are taken as they are. */
+	CONFIG_MEM_SIZING_CUSTOM,
+	/* Some of them are set: the configuration is rejected. */
+	CONFIG_MEM_SIZING_PARTIAL,
+};
+
+/* Tell whether none, all or some of the UMEM sizing options of a traffic class are set. */
+static enum config_mem_sizing config_mem_sizing(const struct traffic_class_config *conf)
+{
+	struct config_mem_sizing_option opts[CONFIG_MEM_NUM_SIZING_OPTIONS];
+	size_t i, num_set = 0;
+
+	config_mem_sizing_options(conf, opts);
+	for (i = 0; i < CONFIG_MEM_NUM_SIZING_OPTIONS; i++)
+		num_set += opts[i].value != CONFIG_MEM_UNSET;
+
+	if (!num_set)
+		return CONFIG_MEM_SIZING_DEFAULT;
+	if (num_set == CONFIG_MEM_NUM_SIZING_OPTIONS)
+		return CONFIG_MEM_SIZING_CUSTOM;
+	return CONFIG_MEM_SIZING_PARTIAL;
+}
+
+/*
+ * Compute the UMEM layout and the ring sizes of an AF_XDP traffic class. Either none of the sizing
+ * options is set and the default sizing applies, or all of them are set and they are taken as
+ * they are. No option is derived from another one.
+ *
+ * Returns -EINVAL if the sizing cannot be resolved: a partial set of the sizing options, or fewer
+ * chunks than Fill ring entries (no chunk to split off for every Rx chunk). Both are also rejected
+ * by config_sanity_check_mem_sizing(), with a message that names the options: the user gets
+ * the message from there, and these checks are redundant for an accepted configuration. They are
+ * kept so that a resolved layout is always consistent, whoever calls this function, and so that
+ * the split of the chunks is read together with the condition that makes it possible.
+ */
+int config_resolve_xdp_mem(const struct traffic_class_config *tc_config,
+			   struct xdp_mem_config *mem_config)
+{
+	enum config_mem_sizing sizing = config_mem_sizing(tc_config);
+
+	memset(mem_config, 0, sizeof(*mem_config));
+
+	if (sizing == CONFIG_MEM_SIZING_PARTIAL)
+		return -EINVAL;
+
+	if (sizing == CONFIG_MEM_SIZING_CUSTOM) {
+		mem_config->chunk_size = tc_config->mem_chunk_size;
+		mem_config->num_chunks = tc_config->mem_num_chunks;
+		mem_config->chunk_alignment = tc_config->mem_chunk_alignment;
+		mem_config->buffer_headroom = tc_config->mem_buffer_headroom;
+		mem_config->xdp_num_fill_descs = tc_config->xdp_num_fill_descs;
+		mem_config->xdp_num_rx_descs = tc_config->xdp_num_rx_descs;
+		mem_config->xdp_num_tx_descs = tc_config->xdp_num_tx_descs;
+		mem_config->xdp_num_comp_descs = tc_config->xdp_num_comp_descs;
+	} else {
+		mem_config->chunk_size = MEM_DEFAULT_CHUNK_SIZE;
+		mem_config->num_chunks = MEM_DEFAULT_NUM_CHUNKS;
+		mem_config->chunk_alignment = MEM_DEFAULT_CHUNK_ALIGNMENT;
+		mem_config->buffer_headroom = MEM_DEFAULT_BUFFER_HEADROOM;
+		mem_config->xdp_num_fill_descs = XDP_DEFAULT_NUM_FILL_DESCS;
+		mem_config->xdp_num_rx_descs = XDP_DEFAULT_NUM_RX_DESCS;
+		mem_config->xdp_num_tx_descs = XDP_DEFAULT_NUM_TX_DESCS;
+		mem_config->xdp_num_comp_descs = XDP_DEFAULT_NUM_COMP_DESCS;
+	}
+	mem_config->xdp_unaligned_mode = tc_config->xdp_unaligned_mode;
+	mem_config->tx_metadata_len = config_xdp_tx_metadata_len(tc_config);
+
+	/*
+	 * Every Rx chunk is put into the Fill ring once, when the socket is created, and every
+	 * chunk goes back to the Fill ring after its use: there are as many Rx chunks as Fill ring
+	 * entries, more would never be used.
+	 */
+	mem_config->num_rx_chunks = mem_config->xdp_num_fill_descs;
+
+	/* There must be a chunk for every entry of the Fill ring. */
+	if (mem_config->num_chunks < mem_config->num_rx_chunks)
+		return -EINVAL;
+
+	/*
+	 * The Tx chunks are the rest: the reference cycles through the Tx buffers in them, the
+	 * mirror transmits from its Rx buffers and does not use them. Having none is valid for a
+	 * mirror: whether the reference has enough Tx buffers for its Tx ring is a rule of
+	 * config_sanity_check().
+	 */
+	mem_config->num_tx_chunks = mem_config->num_chunks - mem_config->num_rx_chunks;
+
+	return 0;
 }
 
 /* Similar to test/profinet. */
@@ -1230,6 +1576,19 @@ int config_set_defaults(bool mirror_enabled)
 	memcpy((void *)conf->l2_destination, default_destination, ETH_ALEN);
 	conf->protocol_type = GENERICL2_PROTOCOL_TYPE;
 
+	/* AF_XDP UMEM sizing: not set, the default sizing applies (config_resolve_xdp_mem()) */
+	for (int i = 0; i < NUM_FRAME_TYPES; i++) {
+		conf = &app_config.classes[i];
+		conf->mem_chunk_size = CONFIG_MEM_UNSET;
+		conf->mem_num_chunks = CONFIG_MEM_UNSET;
+		conf->mem_chunk_alignment = CONFIG_MEM_UNSET;
+		conf->mem_buffer_headroom = CONFIG_MEM_UNSET;
+		conf->xdp_num_fill_descs = CONFIG_MEM_UNSET;
+		conf->xdp_num_rx_descs = CONFIG_MEM_UNSET;
+		conf->xdp_num_tx_descs = CONFIG_MEM_UNSET;
+		conf->xdp_num_comp_descs = CONFIG_MEM_UNSET;
+	}
+
 	/* Logging */
 	app_config.log_thread_priority = 1;
 	app_config.log_thread_cpu = 0;
@@ -1304,6 +1663,178 @@ static bool config_check_keys(const char *traffic_class, enum security_mode mode
 	}
 
 	return true;
+}
+
+/*
+ * Check the UMEM sizing of an AF_XDP traffic class: minimum and maximum values only, nothing is
+ * derived. The rules of a single option are checked when it is parsed (config_check_*()), the
+ * rules between several options here, in three groups: between the sizing options, with the
+ * kernel limits, then with the other options of the class. The name is the prefix of the options
+ * of the class.
+ *
+ * Assumption: every sizing option that is set passed its parse-time check, so the rules of a
+ * single option are not repeated here: chunk size a power of 2 from XDP_MIN_CHUNK_SIZE to the base
+ * page size, alignment a power of 2 up to the base page size, headroom up to the base page size
+ * minus XDP_PACKET_HEADROOM, number of chunks from 1 to UINT32_MAX and ring sizes powers of 2. The
+ * arithmetic below relies on it: no division by zero, no wrap of the subtractions. The
+ * assumption holds for every configuration read from a file, and for the defaults.
+ */
+static bool config_sanity_check_mem_sizing(const struct traffic_class_config *conf,
+					   const char *name)
+{
+	const size_t frames_per_cycle = conf->num_frames_per_cycle;
+	/*
+	 * The mirror re-transmits the frames it receives and gives their chunks back to the Fill
+	 * ring only after the Tx completion, so the frames of two cycles are in flight at a time.
+	 *
+	 * Assumption: the Tx completion of the frames of a cycle is seen within the next cycle.
+	 * The rule has no margin for a slower completion: a setup where it can take longer, e.g.
+	 * a copy mode driver, has to size the Fill, Tx and Completion rings larger.
+	 */
+	const size_t cycles_in_flight = conf->rx_mirror_enabled ? 2 : 1;
+	struct xdp_mem_config mem_cfg;
+
+	/* All or nothing: a partial set is rejected, with the options missing. */
+	if (config_mem_sizing(conf) == CONFIG_MEM_SIZING_PARTIAL) {
+		struct config_mem_sizing_option opts[CONFIG_MEM_NUM_SIZING_OPTIONS];
+
+		config_mem_sizing_options(conf, opts);
+		fprintf(stderr,
+			"%sMem*/XdpNum*Descs options have to be set all or none of them, missing:",
+			name);
+		for (size_t i = 0; i < CONFIG_MEM_NUM_SIZING_OPTIONS; i++)
+			if (opts[i].value == CONFIG_MEM_UNSET)
+				fprintf(stderr, " %s%s", name, opts[i].option);
+		fprintf(stderr, "\n");
+		return false;
+	}
+
+	/*
+	 * After the partial set, the only reason for a failure is that there are fewer chunks than
+	 * Fill ring entries: the Fill ring is filled with Rx chunks when the socket is created. The
+	 * resolved values the message needs are set when the function fails.
+	 */
+	if (config_resolve_xdp_mem(conf, &mem_cfg)) {
+		fprintf(stderr, "%sMemNumChunks (%zu) must be >= %sXdpNumFillDescs (%zu)!\n", name,
+			mem_cfg.num_chunks, name, mem_cfg.xdp_num_fill_descs);
+		return false;
+	}
+
+	/* 1. Between the sizing options (the chunks against the Fill ring are checked above) */
+
+	/* Chunks must not overlap. */
+	if (mem_cfg.chunk_alignment < mem_cfg.chunk_size) {
+		fprintf(stderr, "%sMemChunkAlignment (%zu) must be >= %sMemChunkSize (%zu)!\n",
+			name, mem_cfg.chunk_alignment, name, mem_cfg.chunk_size);
+		return false;
+	}
+
+	/* 2. With the kernel limits */
+
+	/*
+	 * Every buffer, Rx and Tx, has the layout the kernel gives to Rx buffers: the headroom,
+	 * then XDP_PACKET_HEADROOM, whose last bytes hold the metadata, then the frame. The chunk
+	 * size is at least XDP_MIN_CHUNK_SIZE, so the subtraction cannot wrap. The data has to
+	 * start inside the chunk: the same condition as mem_pool_create(), which rejects a headroom
+	 * that leaves no byte of data.
+	 */
+	if (mem_cfg.buffer_headroom >= mem_cfg.chunk_size - XDP_PACKET_HEADROOM) {
+		fprintf(stderr, "%sMemBufferHeadroom (%zu) + %u must be < %sMemChunkSize (%zu)!\n",
+			name, mem_cfg.buffer_headroom, XDP_PACKET_HEADROOM, name,
+			mem_cfg.chunk_size);
+		return false;
+	}
+
+	/*
+	 * The kernel counts the UMEM in chunks of MemChunkSize, in 32 bits (net/xdp/xdp_umem.c):
+	 * every MemNumChunks chunk takes MemChunkAlignment bytes. Both are powers of 2, so the
+	 * division is exact.
+	 */
+	if (mem_cfg.num_chunks > UINT32_MAX / (mem_cfg.chunk_alignment / mem_cfg.chunk_size)) {
+		fprintf(stderr,
+			"%sMemNumChunks x %sMemChunkAlignment / %sMemChunkSize must be <= %" PRIu32
+			"!\n",
+			name, name, name, UINT32_MAX);
+		return false;
+	}
+
+	/* 3. With the other options of the class */
+
+	/* The frame fits behind the headroom and XDP_PACKET_HEADROOM, checked above. */
+	if (conf->frame_length >
+	    mem_cfg.chunk_size - XDP_PACKET_HEADROOM - mem_cfg.buffer_headroom) {
+		fprintf(stderr,
+			"%sMemBufferHeadroom (%zu) + %u + %sFrameLength (%zu) must be <= "
+			"%sMemChunkSize (%zu)!\n",
+			name, mem_cfg.buffer_headroom, XDP_PACKET_HEADROOM, name,
+			conf->frame_length, name, mem_cfg.chunk_size);
+		return false;
+	}
+
+	/*
+	 * The rings hold the frames of one cycle: the reference sends them in one batch and the
+	 * mirror receives (and re-transmits) them in one batch. The mirror Fill, Tx and Completion
+	 * rings hold the frames of the cycles in flight (see cycles_in_flight above).
+	 */
+	const struct {
+		const char *option;
+		size_t value;
+		size_t cycles;
+	} rings[] = {
+		{"XdpNumFillDescs", mem_cfg.xdp_num_fill_descs, cycles_in_flight},
+		{"XdpNumRxDescs", mem_cfg.xdp_num_rx_descs, 1},
+		{"XdpNumTxDescs", mem_cfg.xdp_num_tx_descs, cycles_in_flight},
+		{"XdpNumCompDescs", mem_cfg.xdp_num_comp_descs, cycles_in_flight},
+	};
+
+	for (size_t j = 0; j < ARRAY_SIZE(rings); j++) {
+		/* value / cycles >= frames_per_cycle, without overflowing the product */
+		if (rings[j].value / rings[j].cycles < frames_per_cycle) {
+			fprintf(stderr, "%s%s (%zu) must be >= %zu x %sNumFramesPerCycle (%zu)!\n",
+				name, rings[j].option, rings[j].value, rings[j].cycles, name,
+				frames_per_cycle);
+			return false;
+		}
+	}
+
+	/*
+	 * The reference cycles through its Tx buffers, one per Tx chunk: a Tx buffer must not be
+	 * reused while its frame is still queued in the Tx ring, so there have to be at least as
+	 * many Tx buffers as Tx ring entries. The mirror transmits from its Rx buffers: it needs no
+	 * Tx buffers, even if the sizing leaves none.
+	 *
+	 * Assumption: a Tx buffer is free again once its frame has left the Tx ring. The rule does
+	 * not cover a frame that the kernel has taken from the Tx ring but not completed yet: with
+	 * a driver that reads the buffer after that (zero-copy mode), the Tx buffers have to
+	 * outnumber the Tx ring entries by the frames that can be in that state.
+	 */
+	if (!conf->rx_mirror_enabled && mem_cfg.num_tx_chunks < mem_cfg.xdp_num_tx_descs) {
+		fprintf(stderr,
+			"%sMemNumChunks (%zu) must be >= %sXdpNumFillDescs (%zu) + %sXdpNumTxDescs "
+			"(%zu) on the reference!\n",
+			name, mem_cfg.num_chunks, name, mem_cfg.xdp_num_fill_descs, name,
+			mem_cfg.xdp_num_tx_descs);
+		return false;
+	}
+
+	return true;
+}
+
+/*
+ * Check an AF_XDP traffic class: the XDP modes, then the UMEM sizing. Only called for active
+ * classes that support AF_XDP (TC_XDP). The name is the prefix of the options of the class.
+ */
+static bool config_sanity_check_af_xdp(const struct traffic_class_config *conf, const char *name)
+{
+	if (conf->xdp_skb_mode && conf->xdp_zc_mode) {
+		fprintf(stderr,
+			"%sXdpSkbMode and %sXdpZcMode are mutually exclusive (generic XDP has no "
+			"zero-copy)!\n",
+			name, name);
+		return false;
+	}
+
+	return config_sanity_check_mem_sizing(conf, name);
 }
 
 /*
@@ -1577,26 +2108,57 @@ bool config_sanity_check(bool mirror_enabled)
 	}
 
 	for (int i = 0; i < NUM_FRAME_TYPES; ++i) {
-		enum socket_type sk_type = app_config.classes[i].socket_type;
+		const struct traffic_class_config *conf = &app_config.classes[i];
 		const char *name = stat_frame_type_to_string(i);
 
-		if (sk_type == SOCKET_TYPE_DPDK) {
+		/*
+		 * The socket type checks apply to every class, active or not.
+		 *
+		 * TODO: DPDK is not supported, so it may not make sense to get this far with it:
+		 * the configuration could be rejected earlier, when the option is parsed or at the
+		 * beginning of the configuration checks, instead of here for every class.
+		 */
+		if (conf->socket_type == SOCKET_TYPE_DPDK) {
 			fprintf(stderr, "%sSocketType: DPDK is not supported!\n", name);
 			return false;
 		}
-		if (sk_type == SOCKET_TYPE_AF_XDP && !(BIT(i) & TC_XDP)) {
+
+		/*
+		 * SocketType is an option of every class (TC_ALL), so AF_XDP can be set for a class
+		 * without AF_XDP support, e.g. DcpSocketType: AF_XDP.
+		 */
+		if (!(BIT(i) & TC_XDP) && conf->socket_type == SOCKET_TYPE_AF_XDP) {
 			fprintf(stderr, "%sSocketType: AF_XDP is not supported for this class!\n",
 				name);
 			return false;
 		}
-		/* The frame number is limited by the meta data, which EtherCAT does not use. */
-		if (config_is_tc_active(i) &&
-		    app_config.classes[i].num_frames_per_cycle > META_DATA_MAX_FRAMES_PER_CYCLE &&
-		    !(i == GENERICL2_FRAME_TYPE &&
-		      app_config.classes[i].protocol_type == ETHERCAT_PROTOCOL_TYPE)) {
-			fprintf(stderr, "%sNumFramesPerCycle must not exceed %u!\n", name,
-				META_DATA_MAX_FRAMES_PER_CYCLE);
-			return false;
+
+		/* The remaining checks apply to the active classes only. */
+		if (!config_is_tc_active(i))
+			continue;
+
+		/*
+		 * AF_XDP in a class with AF_XDP support: check the AF_XDP options of the class.
+		 * With AF_PACKET they do not apply: they are ignored.
+		 */
+		if ((BIT(i) & TC_XDP) && conf->socket_type == SOCKET_TYPE_AF_XDP) {
+			if (!config_sanity_check_af_xdp(conf, name))
+				return false;
+		}
+
+		/*
+		 * Every class but EtherCAT: the frame number within the cycle is carried in
+		 * META_DATA_FRAME_NUMBER_BITS bits of the meta data, which limits the frames per
+		 * cycle. EtherCAT does not use the meta data and has no such limit. For AF_XDP the
+		 * rings must also hold the frames of a cycle, which is checked above, before this
+		 * limit.
+		 */
+		if (!(i == GENERICL2_FRAME_TYPE && conf->protocol_type == ETHERCAT_PROTOCOL_TYPE)) {
+			if (conf->num_frames_per_cycle > META_DATA_MAX_FRAMES_PER_CYCLE) {
+				fprintf(stderr, "%sNumFramesPerCycle must not exceed %u!\n", name,
+					META_DATA_MAX_FRAMES_PER_CYCLE);
+				return false;
+			}
 		}
 	}
 	return true;

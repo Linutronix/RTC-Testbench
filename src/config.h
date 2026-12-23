@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /*
  * Copyright (C) 2020-2026 Linutronix GmbH
+ * Copyright (C) 2026 Intel Corporation
  * Author Kurt Kanzenbach <kurt@linutronix.de>
+ * Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
  */
 
 #ifndef _CONFIG_H_
@@ -21,6 +23,7 @@
 #include "app_config.h"
 
 #include "log_level.h"
+#include "mem.h"
 #include "security.h"
 #include "stat.h"
 
@@ -29,6 +32,7 @@ enum config_value_type {
 	CONFIG_TYPE_INT,
 	CONFIG_TYPE_ULONG,
 	CONFIG_TYPE_SIZE,
+	CONFIG_TYPE_MEM_SIZE,
 	CONFIG_TYPE_TIME,
 	CONFIG_TYPE_STRING,
 	CONFIG_TYPE_PAYLOAD,
@@ -78,6 +82,12 @@ struct config_app_option {
 	enum config_value_type type;
 	size_t offset;
 	size_t length_offset;
+	/*
+	 * Optional check of a CONFIG_TYPE_SIZE or CONFIG_TYPE_MEM_SIZE value, run when the value is
+	 * parsed, before it is stored. Returns false, after printing the requirements of the
+	 * option, if the value does not meet them.
+	 */
+	bool (*check)(const char *key, size_t value);
 };
 
 struct config_class_option {
@@ -98,6 +108,13 @@ struct config_class_option {
 	{.option = {.name = key,                                                                   \
 		    .type = vtype,                                                                 \
 		    .offset = offsetof(struct traffic_class_config, member)},                      \
+	 .tcs = mask}
+
+#define CLASS_CHECKED_OPTION(key, member, vtype, mask, checker)                                    \
+	{.option = {.name = key,                                                                   \
+		    .type = vtype,                                                                 \
+		    .offset = offsetof(struct traffic_class_config, member),                       \
+		    .check = checker},                                                             \
 	 .tcs = mask}
 
 #define CLASS_STRING_OPTION(key, member, mask)                                                     \
@@ -151,6 +168,20 @@ struct traffic_class_config {
 	bool ignore_rx_errors;
 	uint64_t tx_time_offset_ns;
 	uint64_t burst_period_ns;
+
+	/*
+	 * AF_XDP UMEM settings. The sizing settings (all but xdp_unaligned_mode, the last one) are
+	 * CONFIG_MEM_UNSET unless the configuration sets them.
+	 */
+	size_t mem_chunk_size;
+	size_t mem_num_chunks;
+	size_t mem_chunk_alignment;
+	size_t mem_buffer_headroom;
+	size_t xdp_num_fill_descs;
+	size_t xdp_num_rx_descs;
+	size_t xdp_num_tx_descs;
+	size_t xdp_num_comp_descs;
+	bool xdp_unaligned_mode;
 
 	/* Traffic class settings */
 	unsigned int ether_type;
@@ -267,6 +298,37 @@ struct application_config {
 
 extern struct application_config app_config;
 
+/*
+ * Value of a UMEM sizing setting that the configuration does not set. No option accepts it: the
+ * checks run when the options are parsed reject it.
+ *
+ * TODO (6.x release): evaluate whether telling the options that the configuration does not set
+ * from the ones it sets is useful beyond the UMEM sizing, e.g. to tell a default from a value that
+ * was set to the same number, and then provide it for every option type, instead of a sentinel
+ * value of the size options.
+ */
+#define CONFIG_MEM_UNSET SIZE_MAX
+
+/*
+ * Resolved UMEM layout and ring sizes of an AF_XDP traffic class. The MemNumChunks chunks are
+ * split into the Rx chunks, as many as the Fill ring entries, and the Tx chunks (the Tx buffers),
+ * the rest (see config_resolve_xdp_mem()).
+ */
+struct xdp_mem_config {
+	size_t chunk_size;
+	size_t num_chunks;
+	size_t num_rx_chunks;
+	size_t num_tx_chunks;
+	size_t chunk_alignment;
+	size_t buffer_headroom;
+	size_t xdp_num_fill_descs;
+	size_t xdp_num_rx_descs;
+	size_t xdp_num_tx_descs;
+	size_t xdp_num_comp_descs;
+	bool xdp_unaligned_mode;
+	size_t tx_metadata_len;
+};
+
 int config_read_from_file(const char *config_file);
 int config_set_defaults(bool mirror_enabled);
 void config_print_values(void);
@@ -274,6 +336,8 @@ bool config_sanity_check(bool mirror_enabled);
 void config_free(void);
 bool config_is_tc_active(enum stat_frame_type type);
 void config_print_separator(void);
+int config_resolve_xdp_mem(const struct traffic_class_config *tc_config,
+			   struct xdp_mem_config *mem_config);
 
 static inline bool config_have_busy_poll(void)
 {
