@@ -985,7 +985,8 @@ static void config_print_value(const struct config_app_option *opt, const void *
 
 		/*
 		 * Only the UMEM sizing options can be unset (CONFIG_MEM_UNSET), the other size
-		 * options always hold a value: when unset, the default UMEM sizing applies.
+		 * options always hold a value: when unset, config_resolve_xdp_mem() applies the
+		 * default UMEM sizing.
 		 */
 		if (value == CONFIG_MEM_UNSET)
 			printf("Not set (the default UMEM sizing applies)\n");
@@ -1126,6 +1127,135 @@ void config_print_values(void)
 	config_print_separator();
 	config_print_globals();
 	config_print_tcs();
+}
+
+/*
+ * A missing build support for TxTimeEnabled or TxTimeStampEnabled does not get here: the
+ * configuration is rejected by config_sanity_check() before.
+ */
+static size_t config_xdp_tx_metadata_len(const struct traffic_class_config *conf)
+{
+#if defined(HAVE_XDP_TX_TIME) || defined(TX_TIMESTAMP)
+	if (conf->tx_time_enabled || conf->tx_hwtstamp_enabled)
+		return sizeof(struct xsk_tx_metadata);
+#else
+	(void)conf;
+#endif
+	return 0;
+}
+
+/* A UMEM sizing option of a traffic class: its name and its value, CONFIG_MEM_UNSET if not set. */
+struct config_mem_sizing_option {
+	const char *option;
+	size_t value;
+};
+
+#define CONFIG_MEM_NUM_SIZING_OPTIONS 8
+
+/* The UMEM sizing options of a traffic class, in the order of the documentation. */
+static void config_mem_sizing_options(const struct traffic_class_config *conf,
+				      struct config_mem_sizing_option *opts)
+{
+	const struct config_mem_sizing_option sizing[CONFIG_MEM_NUM_SIZING_OPTIONS] = {
+		{"MemChunkSize", conf->mem_chunk_size},
+		{"MemNumChunks", conf->mem_num_chunks},
+		{"MemChunkAlignment", conf->mem_chunk_alignment},
+		{"MemBufferHeadroom", conf->mem_buffer_headroom},
+		{"XdpNumFillDescs", conf->xdp_num_fill_descs},
+		{"XdpNumRxDescs", conf->xdp_num_rx_descs},
+		{"XdpNumTxDescs", conf->xdp_num_tx_descs},
+		{"XdpNumCompDescs", conf->xdp_num_comp_descs},
+	};
+
+	memcpy(opts, sizing, sizeof(sizing));
+}
+
+enum config_mem_sizing {
+	/* None of the UMEM sizing options is set: the default sizing applies. */
+	CONFIG_MEM_SIZING_DEFAULT,
+	/* All of them are set: they are taken as they are. */
+	CONFIG_MEM_SIZING_CUSTOM,
+	/* Some of them are set: the configuration is rejected. */
+	CONFIG_MEM_SIZING_PARTIAL,
+};
+
+/* Tell whether none, all or some of the UMEM sizing options of a traffic class are set. */
+static enum config_mem_sizing config_mem_sizing(const struct traffic_class_config *conf)
+{
+	struct config_mem_sizing_option opts[CONFIG_MEM_NUM_SIZING_OPTIONS];
+	size_t i, num_set = 0;
+
+	config_mem_sizing_options(conf, opts);
+	for (i = 0; i < CONFIG_MEM_NUM_SIZING_OPTIONS; i++)
+		num_set += opts[i].value != CONFIG_MEM_UNSET;
+
+	if (!num_set)
+		return CONFIG_MEM_SIZING_DEFAULT;
+	if (num_set == CONFIG_MEM_NUM_SIZING_OPTIONS)
+		return CONFIG_MEM_SIZING_CUSTOM;
+	return CONFIG_MEM_SIZING_PARTIAL;
+}
+
+/*
+ * Compute the UMEM layout and the ring sizes of an AF_XDP traffic class. Either none of the sizing
+ * options is set and the default sizing applies, or all of them are set and they are taken as
+ * they are. No option is derived from another one.
+ *
+ * Returns -EINVAL if the sizing cannot be resolved: a partial set of the sizing options, or fewer
+ * chunks than Fill ring entries (no chunk to split off for every Rx chunk).
+ */
+int config_resolve_xdp_mem(const struct traffic_class_config *tc_config,
+			   struct xdp_mem_config *mem_config)
+{
+	enum config_mem_sizing sizing = config_mem_sizing(tc_config);
+
+	memset(mem_config, 0, sizeof(*mem_config));
+
+	if (sizing == CONFIG_MEM_SIZING_PARTIAL)
+		return -EINVAL;
+
+	if (sizing == CONFIG_MEM_SIZING_CUSTOM) {
+		mem_config->chunk_size = tc_config->mem_chunk_size;
+		mem_config->num_chunks = tc_config->mem_num_chunks;
+		mem_config->chunk_alignment = tc_config->mem_chunk_alignment;
+		mem_config->buffer_headroom = tc_config->mem_buffer_headroom;
+		mem_config->xdp_num_fill_descs = tc_config->xdp_num_fill_descs;
+		mem_config->xdp_num_rx_descs = tc_config->xdp_num_rx_descs;
+		mem_config->xdp_num_tx_descs = tc_config->xdp_num_tx_descs;
+		mem_config->xdp_num_comp_descs = tc_config->xdp_num_comp_descs;
+	} else {
+		mem_config->chunk_size = MEM_DEFAULT_CHUNK_SIZE;
+		mem_config->num_chunks = MEM_DEFAULT_NUM_CHUNKS;
+		mem_config->chunk_alignment = MEM_DEFAULT_CHUNK_ALIGNMENT;
+		mem_config->buffer_headroom = MEM_DEFAULT_BUFFER_HEADROOM;
+		mem_config->xdp_num_fill_descs = XDP_DEFAULT_NUM_FILL_DESCS;
+		mem_config->xdp_num_rx_descs = XDP_DEFAULT_NUM_RX_DESCS;
+		mem_config->xdp_num_tx_descs = XDP_DEFAULT_NUM_TX_DESCS;
+		mem_config->xdp_num_comp_descs = XDP_DEFAULT_NUM_COMP_DESCS;
+	}
+	mem_config->xdp_unaligned_mode = tc_config->xdp_unaligned_mode;
+	mem_config->tx_metadata_len = config_xdp_tx_metadata_len(tc_config);
+
+	/*
+	 * Every Rx chunk is put into the Fill ring once, when the socket is created, and every
+	 * chunk goes back to the Fill ring after its use: there are as many Rx chunks as Fill ring
+	 * entries, more would never be used.
+	 */
+	mem_config->num_rx_chunks = mem_config->xdp_num_fill_descs;
+
+	/* There must be a chunk for every entry of the Fill ring. */
+	if (mem_config->num_chunks < mem_config->num_rx_chunks)
+		return -EINVAL;
+
+	/*
+	 * The Tx chunks are the rest: the reference cycles through the Tx buffers in them, the
+	 * mirror transmits from its Rx buffers and does not use them. Having none is valid for a
+	 * mirror: whether the reference has enough Tx buffers for its Tx ring is a rule of
+	 * config_sanity_check().
+	 */
+	mem_config->num_tx_chunks = mem_config->num_chunks - mem_config->num_rx_chunks;
+
+	return 0;
 }
 
 /* Similar to test/profinet. */
@@ -1415,7 +1545,7 @@ int config_set_defaults(bool mirror_enabled)
 	memcpy((void *)conf->l2_destination, default_destination, ETH_ALEN);
 	conf->protocol_type = GENERICL2_PROTOCOL_TYPE;
 
-	/* AF_XDP UMEM sizing: not set, the default sizing applies */
+	/* AF_XDP UMEM sizing: not set, the default sizing applies (config_resolve_xdp_mem()) */
 	for (int i = 0; i < NUM_FRAME_TYPES; i++) {
 		conf = &app_config.classes[i];
 		conf->mem_chunk_size = CONFIG_MEM_UNSET;

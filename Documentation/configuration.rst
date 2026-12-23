@@ -449,6 +449,18 @@ The UMEM of an AF_XDP traffic class is sized in one of two ways:
 ``XdpUnalignedMode`` selects a mode, not a size: it can be set with either. The options do not
 apply to ``AF_PACKET``: they are ignored.
 
+The UMEM holds ``MemNumChunks`` chunks, every one ``MemChunkAlignment`` bytes apart: it takes
+``MemNumChunks x MemChunkAlignment`` bytes, ``MemNumChunks x MemChunkSize`` when the alignment is
+the chunk size. The chunks are split in two:
+
+- The Rx chunks, as many as the Fill ring entries. Every Rx chunk is put into the Fill ring when
+  the socket is created, and every chunk goes back to the Fill ring after its use: more Rx chunks
+  would never be used.
+- The Tx chunks, the rest. The reference cycles through the Tx buffers in them and needs at least
+  as many Tx buffers as Tx ring entries, so that a Tx buffer is never reused while its frame is
+  still queued. The mirror transmits the received frames from their Rx buffers and does not use
+  the Tx chunks.
+
 Every option is checked when it is parsed, on its own; the error message states the requirements:
 
 - ``MemChunkSize`` is a power of 2 from 2 KiB to the base page size of the system.

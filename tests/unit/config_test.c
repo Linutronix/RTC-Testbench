@@ -337,6 +337,7 @@ static void test_type_non_xdp_socket_type(void __unused **state)
 static void test_type_mem_options(void __unused **state)
 {
 	const struct traffic_class_config *conf = &app_config.classes[TSN_HIGH_FRAME_TYPE];
+	struct xdp_mem_config resolved;
 
 	/* A non-default MemChunkAlignment does not enable the AF_XDP unaligned mode. */
 	assert_int_equal(load_config("TsnHighMemChunkSize: 2KiB\n"
@@ -358,8 +359,23 @@ static void test_type_mem_options(void __unused **state)
 	assert_int_equal(conf->xdp_num_tx_descs, 256);
 	assert_int_equal(conf->xdp_num_comp_descs, 128);
 
+	config_resolve_xdp_mem(conf, &resolved);
+	assert_false(resolved.xdp_unaligned_mode);
+	assert_int_equal(resolved.chunk_size, 2048);
+	assert_int_equal(resolved.num_chunks, 512);
+	assert_int_equal(resolved.chunk_alignment, 4096);
+	assert_int_equal(resolved.buffer_headroom, 64);
+	assert_int_equal(resolved.xdp_num_fill_descs, 256);
+	assert_int_equal(resolved.xdp_num_rx_descs, 512);
+	assert_int_equal(resolved.xdp_num_tx_descs, 256);
+	assert_int_equal(resolved.xdp_num_comp_descs, 128);
+	assert_int_equal(resolved.num_rx_chunks, 256);
+	assert_int_equal(resolved.num_tx_chunks, 256);
+
 	assert_int_equal(load_config("TsnHighXdpUnalignedMode: true\n"), 0);
 	assert_true(conf->xdp_unaligned_mode);
+	config_resolve_xdp_mem(conf, &resolved);
+	assert_true(resolved.xdp_unaligned_mode);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -529,6 +545,19 @@ static int load_optz(const char *cls, const char *opt, size_t val)
 	return load_opt(cls, opt, num);
 }
 
+/* A traffic class configuration without any sizing option, as config_set_defaults() leaves it. */
+static void unset_sizing(struct traffic_class_config *conf)
+{
+	conf->mem_chunk_size = CONFIG_MEM_UNSET;
+	conf->mem_num_chunks = CONFIG_MEM_UNSET;
+	conf->mem_chunk_alignment = CONFIG_MEM_UNSET;
+	conf->mem_buffer_headroom = CONFIG_MEM_UNSET;
+	conf->xdp_num_fill_descs = CONFIG_MEM_UNSET;
+	conf->xdp_num_rx_descs = CONFIG_MEM_UNSET;
+	conf->xdp_num_tx_descs = CONFIG_MEM_UNSET;
+	conf->xdp_num_comp_descs = CONFIG_MEM_UNSET;
+}
+
 static void fresh(bool mirror, const char *cls)
 {
 	teardown(NULL);
@@ -620,6 +649,36 @@ static void test_mem_parse_checks(void __unused **state)
  * 4096 Rx and 4096 Tx chunks. Existing configurations rely on these numbers. The mirror does not
  * use its Tx chunks: it transmits from the Rx chunks.
  */
+static void test_mem_default_sizing(void __unused **state)
+{
+	const enum stat_frame_type types[] = {TSN_HIGH_FRAME_TYPE, TSN_LOW_FRAME_TYPE,
+					      RTC_FRAME_TYPE, RTA_FRAME_TYPE, GENERICL2_FRAME_TYPE};
+	struct xdp_mem_config resolved;
+	size_t i;
+	int m;
+
+	for (m = 0; m <= 1; m++) {
+		assert_int_equal(config_set_defaults(m), 0);
+
+		for (i = 0; i < ARRAY_SIZE(types); i++) {
+			config_resolve_xdp_mem(&app_config.classes[types[i]], &resolved);
+
+			assert_int_equal(resolved.chunk_size, 4096);
+			assert_int_equal(resolved.num_chunks, 8192);
+			assert_int_equal(resolved.num_rx_chunks, 4096);
+			assert_int_equal(resolved.num_tx_chunks, 4096);
+			assert_int_equal(resolved.chunk_alignment, 4096);
+			assert_int_equal(resolved.buffer_headroom, 0);
+			assert_false(resolved.xdp_unaligned_mode);
+			assert_int_equal(resolved.xdp_num_fill_descs, 4096);
+			assert_int_equal(resolved.xdp_num_rx_descs, 4096);
+			assert_int_equal(resolved.xdp_num_tx_descs, 4096);
+			assert_int_equal(resolved.xdp_num_comp_descs, 4096);
+		}
+		fresh_done();
+	}
+}
+
 /*
  * The Tx metadata sits in XDP_PACKET_HEADROOM, in front of the frame, like the Rx metadata: it
  * changes neither the place of the frame nor the limits of the layout.
@@ -649,6 +708,92 @@ static void test_mem_negative_sizes_rejected(void __unused **state)
 	assert_int_equal(conf->mem_buffer_headroom, CONFIG_MEM_UNSET);
 	assert_true(config_sanity_check(false));
 	fresh_done();
+}
+
+static void test_mem_resolve_all_branches(void __unused **state)
+{
+	struct traffic_class_config conf;
+	struct xdp_mem_config r;
+
+	/* Default sizing */
+	memset(&conf, 0, sizeof(conf));
+	unset_sizing(&conf);
+	assert_int_equal(config_resolve_xdp_mem(&conf, &r), 0);
+	assert_int_equal(r.chunk_size, MEM_DEFAULT_CHUNK_SIZE);
+	assert_int_equal(r.num_chunks, MEM_DEFAULT_NUM_CHUNKS);
+	assert_int_equal(r.chunk_alignment, MEM_DEFAULT_CHUNK_ALIGNMENT);
+	assert_int_equal(r.buffer_headroom, MEM_DEFAULT_BUFFER_HEADROOM);
+	assert_int_equal(r.xdp_num_fill_descs, XDP_DEFAULT_NUM_FILL_DESCS);
+	assert_int_equal(r.xdp_num_rx_descs, XDP_DEFAULT_NUM_RX_DESCS);
+	assert_int_equal(r.xdp_num_tx_descs, XDP_DEFAULT_NUM_TX_DESCS);
+	assert_int_equal(r.xdp_num_comp_descs, XDP_DEFAULT_NUM_COMP_DESCS);
+	assert_int_equal(r.num_rx_chunks, XDP_DEFAULT_NUM_FILL_DESCS);
+	assert_int_equal(r.num_tx_chunks, MEM_DEFAULT_NUM_CHUNKS - XDP_DEFAULT_NUM_FILL_DESCS);
+
+	/* A partial set does not resolve (config_sanity_check() rejects it with a message)... */
+	conf.mem_chunk_size = 2048;
+	conf.xdp_num_rx_descs = 128;
+	assert_int_equal(config_resolve_xdp_mem(&conf, &r), -EINVAL);
+
+	/* ... and a full set is taken as it is, nothing is derived. */
+	conf.mem_num_chunks = 1056;
+	conf.mem_chunk_alignment = 4096;
+	conf.mem_buffer_headroom = 64;
+	conf.xdp_num_fill_descs = 1024;
+	conf.xdp_num_tx_descs = 32;
+	conf.xdp_num_comp_descs = 16;
+	assert_int_equal(config_resolve_xdp_mem(&conf, &r), 0);
+	assert_int_equal(r.chunk_size, 2048);
+	assert_int_equal(r.num_chunks, 1056);
+	assert_int_equal(r.chunk_alignment, 4096);
+	assert_int_equal(r.buffer_headroom, 64);
+	assert_int_equal(r.xdp_num_fill_descs, 1024);
+	assert_int_equal(r.xdp_num_rx_descs, 128);
+	assert_int_equal(r.xdp_num_tx_descs, 32);
+	assert_int_equal(r.xdp_num_comp_descs, 16);
+	assert_int_equal(r.num_rx_chunks, 1024);
+	assert_int_equal(r.num_tx_chunks, 32);
+
+	/* The mirror has the same split. */
+	conf.rx_mirror_enabled = true;
+	assert_int_equal(config_resolve_xdp_mem(&conf, &r), 0);
+	assert_int_equal(r.num_tx_chunks, 32);
+
+	/* As many chunks as Fill ring entries is valid: no Tx chunks, the mirror needs none. */
+	conf.mem_num_chunks = 1024;
+	assert_int_equal(config_resolve_xdp_mem(&conf, &r), 0);
+	assert_int_equal(r.num_rx_chunks, 1024);
+	assert_int_equal(r.num_tx_chunks, 0);
+
+	/* Fewer chunks than Fill ring entries does not resolve (config_sanity_check() rejects it).
+	 */
+	conf.mem_num_chunks = 1023;
+	assert_int_equal(config_resolve_xdp_mem(&conf, &r), -EINVAL);
+	assert_int_equal(r.num_chunks, 1023);
+	assert_int_equal(r.xdp_num_fill_descs, 1024);
+
+	/* XdpUnalignedMode is independent of the sizing. */
+	conf.mem_num_chunks = 1056;
+	conf.xdp_unaligned_mode = true;
+	assert_int_equal(config_resolve_xdp_mem(&conf, &r), 0);
+	assert_true(r.xdp_unaligned_mode);
+	conf.mem_chunk_size = CONFIG_MEM_UNSET;
+	conf.mem_num_chunks = CONFIG_MEM_UNSET;
+	conf.mem_chunk_alignment = CONFIG_MEM_UNSET;
+	conf.mem_buffer_headroom = CONFIG_MEM_UNSET;
+	conf.xdp_num_fill_descs = CONFIG_MEM_UNSET;
+	conf.xdp_num_rx_descs = CONFIG_MEM_UNSET;
+	conf.xdp_num_tx_descs = CONFIG_MEM_UNSET;
+	conf.xdp_num_comp_descs = CONFIG_MEM_UNSET;
+	assert_int_equal(config_resolve_xdp_mem(&conf, &r), 0);
+	assert_int_equal(r.chunk_size, MEM_DEFAULT_CHUNK_SIZE);
+	assert_true(r.xdp_unaligned_mode);
+
+	if (config_have_xdp_tx_time()) {
+		conf.tx_time_enabled = true;
+		assert_int_equal(config_resolve_xdp_mem(&conf, &r), 0);
+		assert_int_equal(r.tx_metadata_len, 24);
+	}
 }
 
 static void test_mem_size_parser(void __unused **state)
@@ -695,6 +840,39 @@ static void test_mem_size_parser(void __unused **state)
  * Rta next to an active TsnHigh class: the layout and ring rules apply to its default sizing, and
  * a full customization of its own lifts the limits.
  */
+static void test_mem_tx_metadata_len(void __unused **state)
+{
+	struct traffic_class_config conf;
+	struct xdp_mem_config r;
+	const bool have_meta = config_have_xdp_tx_time() || config_have_tx_timestamp();
+
+	memset(&conf, 0, sizeof(conf));
+	unset_sizing(&conf);
+
+	/* Neither Tx launch time nor Tx HW timestamp: no metadata in front of the frames. */
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.tx_metadata_len, 0);
+
+	/* struct xsk_tx_metadata (24 bytes) for either feature, when the build supports it. */
+	conf.tx_time_enabled = true;
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.tx_metadata_len, config_have_xdp_tx_time() ? 24 : 0);
+
+	conf.tx_time_enabled = false;
+	conf.tx_hwtstamp_enabled = true;
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.tx_metadata_len, have_meta ? 24 : 0);
+
+	conf.tx_time_enabled = true;
+	config_resolve_xdp_mem(&conf, &r);
+	assert_int_equal(r.tx_metadata_len, have_meta ? 24 : 0);
+
+	/* Launch time exists for TsnHigh, TsnLow and GenericL2 only. */
+	assert_int_equal(load_opt("Rtc", "TxTimeEnabled", "true"), -ENOENT);
+	assert_int_equal(load_opt("Rtc", "TxTimeStampEnabled", "true"), 0);
+	assert_int_equal(load_opt("TsnLow", "TxTimeEnabled", "true"), 0);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Structural / file level errors                                            */
 /* ------------------------------------------------------------------------- */
@@ -873,9 +1051,12 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_print_values, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_invalid_mem_options, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_mem_parse_checks, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_default_sizing, setup, teardown),
 
 		cmocka_unit_test_setup_teardown(test_mem_negative_sizes_rejected, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_resolve_all_branches, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_mem_size_parser, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_mem_tx_metadata_len, setup, teardown),
 
 		/* Structural / file level errors */
 		cmocka_unit_test_setup_teardown(test_unknown_global_option, setup, teardown),

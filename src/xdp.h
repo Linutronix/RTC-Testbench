@@ -36,6 +36,33 @@
 #define XDP_FRAME_SIZE XSK_UMEM__DEFAULT_FRAME_SIZE
 #define XDP_MIN_CHUNK_SIZE 2048
 
+/*
+ * Default UMEM sizing of an AF_XDP traffic class, used when none of the sizing options is set. In
+ * the order of the options. The default UMEM is MemNumChunks x MemChunkSize = 8192 x 4 KiB =
+ * 32 MiB: the Rx chunks fill the Fill ring, there are as many Tx chunks (Tx buffers) as Tx ring
+ * entries.
+ *
+ * TODO (6.x release): the ring sizes are twice the libxdp defaults of <xdp/xsk.h>. Using the
+ * libxdp defaults would break the backwards compatibility, but it would be simpler for the users:
+ * without the options they would get the usual libxdp defaults, and the options would be there for
+ * any deviation from them.
+ */
+/* <xdp/xsk.h> */
+#define MEM_DEFAULT_CHUNK_SIZE XSK_UMEM__DEFAULT_FRAME_SIZE
+#define MEM_DEFAULT_NUM_CHUNKS (XDP_DEFAULT_NUM_FILL_DESCS + XDP_DEFAULT_NUM_TX_DESCS)
+/* Chunks next to each other, as in the libxdp examples */
+#define MEM_DEFAULT_CHUNK_ALIGNMENT MEM_DEFAULT_CHUNK_SIZE
+/* <xdp/xsk.h> */
+#define MEM_DEFAULT_BUFFER_HEADROOM XSK_UMEM__DEFAULT_FRAME_HEADROOM
+/* XSK_RING_PROD__DEFAULT_NUM_DESCS of <xdp/xsk.h> is 2048, see the TODO above */
+#define XDP_DEFAULT_NUM_FILL_DESCS 4096
+/* XSK_RING_CONS__DEFAULT_NUM_DESCS of <xdp/xsk.h> is 2048, see the TODO above */
+#define XDP_DEFAULT_NUM_RX_DESCS 4096
+/* XSK_RING_PROD__DEFAULT_NUM_DESCS of <xdp/xsk.h> is 2048, see the TODO above */
+#define XDP_DEFAULT_NUM_TX_DESCS 4096
+/* XSK_RING_CONS__DEFAULT_NUM_DESCS of <xdp/xsk.h> is 2048, see the TODO above */
+#define XDP_DEFAULT_NUM_COMP_DESCS 4096
+
 struct xsk_umem_info {
 	struct xsk_ring_prod fq;
 	struct xsk_ring_cons cq;

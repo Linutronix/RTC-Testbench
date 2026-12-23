@@ -309,6 +309,26 @@ extern struct application_config app_config;
  */
 #define CONFIG_MEM_UNSET SIZE_MAX
 
+/*
+ * Resolved UMEM layout and ring sizes of an AF_XDP traffic class. The MemNumChunks chunks are
+ * split into the Rx chunks, as many as the Fill ring entries, and the Tx chunks (the Tx buffers),
+ * the rest (see config_resolve_xdp_mem()).
+ */
+struct xdp_mem_config {
+	size_t chunk_size;
+	size_t num_chunks;
+	size_t num_rx_chunks;
+	size_t num_tx_chunks;
+	size_t chunk_alignment;
+	size_t buffer_headroom;
+	size_t xdp_num_fill_descs;
+	size_t xdp_num_rx_descs;
+	size_t xdp_num_tx_descs;
+	size_t xdp_num_comp_descs;
+	bool xdp_unaligned_mode;
+	size_t tx_metadata_len;
+};
+
 int config_read_from_file(const char *config_file);
 int config_set_defaults(bool mirror_enabled);
 void config_print_values(void);
@@ -316,6 +336,8 @@ bool config_sanity_check(bool mirror_enabled);
 void config_free(void);
 bool config_is_tc_active(enum stat_frame_type type);
 void config_print_separator(void);
+int config_resolve_xdp_mem(const struct traffic_class_config *tc_config,
+			   struct xdp_mem_config *mem_config);
 
 static inline bool config_have_busy_poll(void)
 {
