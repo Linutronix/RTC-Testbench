@@ -286,6 +286,41 @@ static int xdp_configure_socket_options(struct xdp_socket *xsk, bool busy_poll_m
 	return ret;
 }
 
+static void xdp_umem_hint(int ret, const struct xdp_config *xdp_cfg)
+{
+	if (ret != -EINVAL)
+		return;
+
+	/*
+	 * The kernel limits the headroom to chunk_size - XDP_PACKET_HEADROOM (256) -
+	 * SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) - 128 (net/xdp/xdp_umem.c), which depends
+	 * on the kernel configuration and is not checked when the configuration is loaded.
+	 */
+	fprintf(stderr,
+		"The kernel refused the UMEM layout (chunk size %zu, headroom %zu): the headroom "
+		"may exceed the kernel limit of about chunk size - 704 bytes!\n",
+		xdp_cfg->mem_cfg.chunk_size, xdp_cfg->mem_cfg.buffer_headroom);
+}
+
+static void xdp_bind_hint(int ret, const struct xdp_config *xdp_cfg)
+{
+	if (ret != -EINVAL || !xdp_cfg->zero_copy_mode)
+		return;
+
+	/*
+	 * In zero-copy mode the kernel requires that a received frame of the size of the MTU plus
+	 * 26 bytes fits into the Rx part of a chunk: chunk size - XDP_PACKET_HEADROOM (256) -
+	 * headroom, rounded down to a multiple of 128 (net/xdp/xsk_buff_pool.c, xp_assign_dev()).
+	 * It depends on the MTU of the interface, so it is not checked when the configuration is
+	 * loaded.
+	 */
+	fprintf(stderr,
+		"The kernel refused to bind the zero-copy socket (chunk size %zu, headroom %zu): "
+		"the Rx part of a chunk (chunk size - 256 - headroom, rounded down to 128) may be "
+		"smaller than the MTU of %s plus 26 bytes!\n",
+		xdp_cfg->mem_cfg.chunk_size, xdp_cfg->mem_cfg.buffer_headroom, xdp_cfg->interface);
+}
+
 static int xdp_umem_create(struct xdp_socket *xsk, const struct xdp_config *xdp_cfg)
 {
 	uint32_t umem_flags = 0;
@@ -325,6 +360,12 @@ static int xdp_umem_create(struct xdp_socket *xsk, const struct xdp_config *xdp_
 	if (!xsk->umem.umem) {
 		ret = -errno;
 		fprintf(stderr, "xsk_umem__create_opts() failed: %s\n", strerror(-ret));
+		/*
+		 * Diagnostic only, changes no state: if the kernel refused the UMEM with -EINVAL,
+		 * print that the configured buffer headroom may exceed the kernel limit for the
+		 * chunk size (not checked when the configuration is loaded). Other errors: silent.
+		 */
+		xdp_umem_hint(ret, xdp_cfg);
 		goto err;
 	}
 #else
@@ -340,6 +381,12 @@ static int xdp_umem_create(struct xdp_socket *xsk, const struct xdp_config *xdp_
 			       xsk->umem.pool.region.size, &xsk->umem.fq, &xsk->umem.cq, &umem_cfg);
 	if (ret) {
 		fprintf(stderr, "xsk_umem__create() failed: %s\n", strerror(-ret));
+		/*
+		 * Diagnostic only, changes no state: if the kernel refused the UMEM with -EINVAL,
+		 * print that the configured buffer headroom may exceed the kernel limit for the
+		 * chunk size (not checked when the configuration is loaded). Other errors: silent.
+		 */
+		xdp_umem_hint(ret, xdp_cfg);
 		goto err;
 	}
 #endif
@@ -420,6 +467,14 @@ struct xdp_socket *xdp_open_socket(const struct xdp_config *cfg)
 				 &xsk->tx, &xsk_cfg);
 	if (ret) {
 		fprintf(stderr, "xsk_socket__create() failed: %s\n", strerror(-ret));
+		/*
+		 * Diagnostic only, changes no state: if the kernel refused to bind a zero-copy
+		 * socket with -EINVAL, print that the Rx part of the chunk (chunk size - 256 -
+		 * headroom, rounded down to 128) may be smaller than the MTU plus 26 bytes (depends
+		 * on the interface MTU, not checked when the configuration is loaded). Other errors
+		 * and the copy / skb modes: silent.
+		 */
+		xdp_bind_hint(ret, cfg);
 		goto err_socket;
 	}
 
