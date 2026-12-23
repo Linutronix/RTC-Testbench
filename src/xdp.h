@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /*
  * Copyright (C) 2021-2026 Linutronix GmbH
+ * Copyright (C) 2026 Intel Corporation
  * Author Kurt Kanzenbach <kurt@linutronix.de>
+ * Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
  */
 
 #ifndef _XDP_H_
@@ -32,6 +34,7 @@
 #define XDP_BATCH_SIZE 512
 #define XDP_NUM_FRAMES (XSK_RING_CONS__DEFAULT_NUM_DESCS + XSK_RING_PROD__DEFAULT_NUM_DESCS)
 #define XDP_FRAME_SIZE XSK_UMEM__DEFAULT_FRAME_SIZE
+#define XDP_MIN_CHUNK_SIZE 2048
 
 struct xsk_umem_info {
 	struct xsk_ring_prod fq;

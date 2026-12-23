@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause
 /*
  * Copyright (C) 2020-2026 Linutronix GmbH
+ * Copyright (C) 2026 Intel Corporation
  * Author Kurt Kanzenbach <kurt@linutronix.de>
+ * Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
  */
 
 #include <errno.h>
@@ -15,11 +17,13 @@
 #include <linux/if_ether.h>
 
 #include "config.h"
+#include "mem.h"
 #include "net_def.h"
 #include "security.h"
 #include "stat.h"
 #include "thread.h"
 #include "utils.h"
+#include "xdp.h"
 
 #include "dcp_thread.h"
 #include "layer2_thread.h"
@@ -76,6 +80,83 @@ static const struct config_app_option global_options[] = {
 	APP_STRING_OPTION("LogJsonMeasurementName", log_json_measurement_name),
 };
 
+/*
+ * Checks of the UMEM sizing options, run when they are parsed: the rules of a single option. The
+ * messages state the requirements, so that a wrong value can be corrected from them.
+ */
+static bool config_check_chunk_size(const char *key, size_t value)
+{
+	const size_t page_size = mem_get_base_page_size();
+
+	/* Chunks cannot cross or waste fractional base pages. */
+	if (mem_is_power_of_two(value) && value >= XDP_MIN_CHUNK_SIZE && value <= page_size)
+		return true;
+
+	fprintf(stderr,
+		"The value for '%s' (%zu bytes) is invalid: it must be a power of 2 from %uKiB to "
+		"the base page size (%zuKiB), e.g. 4KiB!\n",
+		key, value, XDP_MIN_CHUNK_SIZE / 1024, page_size / 1024);
+	return false;
+}
+
+static bool config_check_num_chunks(const char *key, size_t value)
+{
+	/* The kernel counts the chunks of a UMEM in 32 bits (net/xdp/xdp_umem.c). */
+	if (value >= 1 && value <= UINT32_MAX)
+		return true;
+
+	fprintf(stderr,
+		"The value for '%s' (%zu) is invalid: it must be a number of chunks from 1 to "
+		"%" PRIu32 ", e.g. 8192!\n",
+		key, value, UINT32_MAX);
+	return false;
+}
+
+static bool config_check_chunk_alignment(const char *key, size_t value)
+{
+	const size_t page_size = mem_get_base_page_size();
+
+	if (mem_is_power_of_two(value) && value <= page_size)
+		return true;
+
+	fprintf(stderr,
+		"The value for '%s' (%zu bytes) is invalid: it must be a power of 2 of at most the "
+		"base page size (%zuKiB), and not below the chunk size, e.g. 4KiB!\n",
+		key, value, page_size / 1024);
+	return false;
+}
+
+static bool config_check_buffer_headroom(const char *key, size_t value)
+{
+	const size_t page_size = mem_get_base_page_size();
+
+	/* A chunk is at most a base page, it holds the headroom and XDP_PACKET_HEADROOM. */
+	if (value <= page_size - XDP_PACKET_HEADROOM)
+		return true;
+
+	fprintf(stderr,
+		"The value for '%s' (%zu) is invalid: it must be a number of bytes of at most %zu "
+		"(the base page size - %u), and leave room for %u bytes and the frame in the "
+		"chunk, "
+		"e.g. 0!\n",
+		key, value, page_size - XDP_PACKET_HEADROOM, XDP_PACKET_HEADROOM,
+		XDP_PACKET_HEADROOM);
+	return false;
+}
+
+static bool config_check_num_descs(const char *key, size_t value)
+{
+	/* The kernel takes ring sizes that are powers of 2 of 32 bits (net/xdp/xsk.c). */
+	if (mem_is_power_of_two(value) && value <= UINT32_MAX)
+		return true;
+
+	fprintf(stderr,
+		"The value for '%s' (%zu) is invalid: it must be a power of 2 from 1 to %" PRIu32
+		", e.g. 4096!\n",
+		key, value, (uint32_t)1 << 31);
+	return false;
+}
+
 static const struct config_class_option class_options[] = {
 	CLASS_OPTION("Enabled", enabled, CONFIG_TYPE_BOOL, TC_ALL),
 	CLASS_OPTION("SocketType", socket_type, CONFIG_TYPE_SOCKET_TYPE, TC_ALL),
@@ -86,6 +167,26 @@ static const struct config_class_option class_options[] = {
 	CLASS_OPTION("XdpWakeupMode", xdp_wakeup_mode, CONFIG_TYPE_BOOL, TC_XDP),
 	CLASS_OPTION("XdpBusyPollMode", xdp_busy_poll_mode, CONFIG_TYPE_BOOL, TC_XDP),
 	CLASS_OPTION("TxTimeStampEnabled", tx_hwtstamp_enabled, CONFIG_TYPE_BOOL, TC_XDP),
+
+	/* AF_XDP UMEM options: the sizing options, then XdpUnalignedMode, which is not one of them
+	 */
+	CLASS_CHECKED_OPTION("MemChunkSize", mem_chunk_size, CONFIG_TYPE_MEM_SIZE, TC_XDP,
+			     config_check_chunk_size),
+	CLASS_CHECKED_OPTION("MemNumChunks", mem_num_chunks, CONFIG_TYPE_SIZE, TC_XDP,
+			     config_check_num_chunks),
+	CLASS_CHECKED_OPTION("MemChunkAlignment", mem_chunk_alignment, CONFIG_TYPE_MEM_SIZE, TC_XDP,
+			     config_check_chunk_alignment),
+	CLASS_CHECKED_OPTION("MemBufferHeadroom", mem_buffer_headroom, CONFIG_TYPE_SIZE, TC_XDP,
+			     config_check_buffer_headroom),
+	CLASS_CHECKED_OPTION("XdpNumFillDescs", xdp_num_fill_descs, CONFIG_TYPE_SIZE, TC_XDP,
+			     config_check_num_descs),
+	CLASS_CHECKED_OPTION("XdpNumRxDescs", xdp_num_rx_descs, CONFIG_TYPE_SIZE, TC_XDP,
+			     config_check_num_descs),
+	CLASS_CHECKED_OPTION("XdpNumTxDescs", xdp_num_tx_descs, CONFIG_TYPE_SIZE, TC_XDP,
+			     config_check_num_descs),
+	CLASS_CHECKED_OPTION("XdpNumCompDescs", xdp_num_comp_descs, CONFIG_TYPE_SIZE, TC_XDP,
+			     config_check_num_descs),
+	CLASS_OPTION("XdpUnalignedMode", xdp_unaligned_mode, CONFIG_TYPE_BOOL, TC_XDP),
 
 	/* TxTime options */
 	CLASS_OPTION("TxTimeEnabled", tx_time_enabled, CONFIG_TYPE_BOOL, TC_TXTIME),
@@ -248,6 +349,48 @@ static int config_parse_ulong(const char *value, unsigned long long *ret)
 	if (errno != 0 || endptr == value || *endptr != '\0')
 		return -ERANGE;
 
+	return 0;
+}
+
+/* Memory size: a number followed by one of the units KiB, MiB or GiB (no bare byte counts). */
+static int config_parse_mem_size(const char *value, size_t *ret)
+{
+	unsigned long long number, mult, bytes;
+	const char *p = value;
+	char *endptr;
+
+	/*
+	 * strtoull() accepts a leading minus sign and negates the result as an unsigned value, so
+	 * "-1" would become ULLONG_MAX without an error: reject negative numbers before parsing.
+	 */
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (*p == '-')
+		return -ERANGE;
+
+	errno = 0;
+	number = strtoull(value, &endptr, 10);
+	if (errno != 0 || endptr == value)
+		return -ERANGE;
+
+	if (!strcmp(endptr, "KiB"))
+		mult = 1024ULL;
+	else if (!strcmp(endptr, "MiB"))
+		mult = 1024ULL * 1024ULL;
+	else if (!strcmp(endptr, "GiB"))
+		mult = 1024ULL * 1024ULL * 1024ULL;
+	else
+		return -EINVAL;
+
+	/*
+	 * The number in front of the unit is not bounded: the product can still overflow. The
+	 * comparison with SIZE_MAX cannot be true where size_t is 64 bits wide, but it is where it
+	 * is 32 bits wide.
+	 */
+	if (__builtin_mul_overflow(number, mult, &bytes) || bytes > SIZE_MAX)
+		return -ERANGE;
+
+	*ret = (size_t)bytes;
 	return 0;
 }
 
@@ -446,6 +589,31 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 			fprintf(stderr, "The value for '%s' is invalid!\n", key);
 			return -EINVAL;
 		}
+
+		if (opt->check && !opt->check(key, result))
+			return -EINVAL;
+
+		*(size_t *)(base + opt->offset) = result;
+		break;
+	}
+	case CONFIG_TYPE_MEM_SIZE: {
+		size_t result;
+
+		if (config_parse_mem_size(value, &result)) {
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a non-negative "
+				"integer "
+				"followed by KiB, MiB or GiB, without space, e.g. 4KiB!\n",
+				value, key);
+			return -EINVAL;
+		}
+
+		/*
+		 * Every MEM_SIZE option has a check today. The condition keeps the table driven
+		 * code working for an option that has none.
+		 */
+		if (opt->check && !opt->check(key, result))
+			return -EINVAL;
 
 		*(size_t *)(base + opt->offset) = result;
 		break;
@@ -815,7 +983,24 @@ static void config_print_value(const struct config_app_option *opt, const void *
 	case CONFIG_TYPE_SIZE: {
 		size_t value = *(size_t *)(base + opt->offset);
 
-		printf("%zu\n", value);
+		/*
+		 * Only the UMEM sizing options can be unset (CONFIG_MEM_UNSET), the other size
+		 * options always hold a value: when unset, the default UMEM sizing applies.
+		 */
+		if (value == CONFIG_MEM_UNSET)
+			printf("Not set (the default UMEM sizing applies)\n");
+		else
+			printf("%zu\n", value);
+		break;
+	}
+	case CONFIG_TYPE_MEM_SIZE: {
+		size_t value = *(size_t *)(base + opt->offset);
+
+		/* In KiB, as the option takes it: the parser only accepts multiples of 1 KiB. */
+		if (value == CONFIG_MEM_UNSET)
+			printf("Not set (the default UMEM sizing applies)\n");
+		else
+			printf("%zuKiB\n", value / 1024);
 		break;
 	}
 	case CONFIG_TYPE_INTERFACE: {
@@ -1229,6 +1414,19 @@ int config_set_defaults(bool mirror_enabled)
 	strncpy(conf->interface, "enp3s0", sizeof(conf->interface) - 1);
 	memcpy((void *)conf->l2_destination, default_destination, ETH_ALEN);
 	conf->protocol_type = GENERICL2_PROTOCOL_TYPE;
+
+	/* AF_XDP UMEM sizing: not set, the default sizing applies */
+	for (int i = 0; i < NUM_FRAME_TYPES; i++) {
+		conf = &app_config.classes[i];
+		conf->mem_chunk_size = CONFIG_MEM_UNSET;
+		conf->mem_num_chunks = CONFIG_MEM_UNSET;
+		conf->mem_chunk_alignment = CONFIG_MEM_UNSET;
+		conf->mem_buffer_headroom = CONFIG_MEM_UNSET;
+		conf->xdp_num_fill_descs = CONFIG_MEM_UNSET;
+		conf->xdp_num_rx_descs = CONFIG_MEM_UNSET;
+		conf->xdp_num_tx_descs = CONFIG_MEM_UNSET;
+		conf->xdp_num_comp_descs = CONFIG_MEM_UNSET;
+	}
 
 	/* Logging */
 	app_config.log_thread_priority = 1;

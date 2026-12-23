@@ -1,7 +1,9 @@
 .. SPDX-License-Identifier: BSD-2-Clause
 ..
 .. Copyright (C) 2022-2026 Linutronix GmbH
+.. Copyright (C) 2026 Intel Corporation
 .. Author Kurt Kanzenbach <kurt@linutronix.de>
+.. Author Hector Blanco Alcaine <hector.blanco.alcaine@intel.com>
 ..
 .. Testbench documentation configuration file.
 ..
@@ -96,21 +98,64 @@ Possible parameters include:
        enabled and ``<Class>NumFramesPerCycle`` is greater than zero. Default is ``false``.
 
    * - <Class>SocketType (String)
-     - ``AF_PACKET`` or ``AF_XDP`` (only valid for XDP traffic classes) or ``DPDK`` (Not supported
-       currently). Default is ``AF_XDP`` for TsnHigh, TsnLow, Rtc and Rta and ``AF_PACKET`` for
-       all others.
+     - ``AF_PACKET`` or ``AF_XDP`` (only valid for TsnHigh, TsnLow, Rtc, Rta and GenericL2) or
+       ``DPDK`` (Not supported currently). Default is ``AF_XDP`` for TsnHigh, TsnLow, Rtc and Rta
+       and ``AF_PACKET`` for all others.
 
    * - <Class>XdpSkbMode (Boolean)
-     - Use XDP skb mode (for testing XDP code or driver implementation). Only XDP traffic classes.
+     - Use XDP skb mode (for testing XDP code or driver implementation). Only AF_XDP traffic
+       classes.
 
    * - <Class>XdpZcMode (Boolean)
-     - Use XDP zero copy mode. Only XDP traffic classes.
+     - Use XDP zero copy mode. Only AF_XDP traffic classes.
 
    * - <Class>XdpWakeupMode (Boolean)
-     - Use XDP wakeup mode. Only XDP traffic classes.
+     - Use XDP wakeup mode. Only AF_XDP traffic classes.
 
    * - <Class>XdpBusyPollMode (Boolean)
-     - Drive XDP socket in busy poll mode. Only XDP traffic classes.
+     - Drive XDP socket in busy poll mode. Only AF_XDP traffic classes.
+
+   * - <Class>MemChunkSize (Size)
+     - UMEM chunk size with one of the units ``KiB``, ``MiB`` or ``GiB`` (e.g. ``2KiB``). Must be
+       a power of 2 from 2 KiB to the base page size, so chunks never cross page boundaries. Only
+       AF_XDP traffic classes. Sizing option, see :ref:`UMEM sizing <UmemSizing>`.
+
+   * - <Class>MemNumChunks (Integer)
+     - Number of UMEM chunks, from 1 to ``2^32 - 1``: the Rx chunks, as many as
+       ``XdpNumFillDescs``, then the Tx chunks. Only AF_XDP traffic classes. Sizing option.
+
+   * - <Class>MemChunkAlignment (Size)
+     - Chunk stride alignment with one of the units ``KiB``, ``MiB`` or ``GiB``: a power of 2
+       from ``MemChunkSize`` to the base page size. Set equal to ``MemChunkSize`` (e.g.,
+       ``2KiB``) to pack multiple sub-page chunks per page. Only AF_XDP traffic classes. Sizing
+       option.
+
+   * - <Class>MemBufferHeadroom (Integer)
+     - Headroom bytes reserved at the front of each buffer inside a chunk, ahead of the 256 bytes
+       of ``XDP_PACKET_HEADROOM``, the metadata and the frame. The chunks are aligned to at least
+       2 KiB, so the frame starts on a cache line boundary when this is a multiple of the cache
+       line size (e.g. ``0`` or ``64``). Not enforced: the cache line size depends on the CPU.
+       Only AF_XDP traffic classes. Sizing option.
+
+   * - <Class>XdpNumFillDescs (Integer)
+     - Number of UMEM Fill ring descriptors (power of 2). There are as many Rx chunks. Only AF_XDP
+       traffic classes. Sizing option.
+
+   * - <Class>XdpNumRxDescs (Integer)
+     - Number of AF_XDP Rx ring descriptors (power of 2). Only AF_XDP traffic classes. Sizing
+       option.
+
+   * - <Class>XdpNumTxDescs (Integer)
+     - Number of AF_XDP Tx ring descriptors (power of 2). The reference needs at least as many Tx
+       chunks. Only AF_XDP traffic classes. Sizing option.
+
+   * - <Class>XdpNumCompDescs (Integer)
+     - Number of UMEM Completion ring descriptors (power of 2). Only AF_XDP traffic classes. Sizing
+       option.
+
+   * - <Class>XdpUnalignedMode (Boolean)
+     - Enable the AF_XDP unaligned mode (``XDP_UMEM_UNALIGNED_CHUNK_FLAG``). Only AF_XDP traffic
+       classes (default ``false``). Independent of the sizing options.
 
    * - <Class>TxTimeEnabled (Boolean)
      - Use Tx Launch Time for all transmitted frames (requires ETF Qdisc). Only valid for TsnHigh,
@@ -123,7 +168,7 @@ Possible parameters include:
 
    * - <Class>TxTimeStampEnabled (Boolean)
      - Enable TX hardware timestamping for latency measurement (requires TX_TIMESTAMP build option
-       and ``ApplicationClockId: CLOCK_TAI``). Only XDP traffic classes, but works with both
+       and ``ApplicationClockId: CLOCK_TAI``). Only AF_XDP traffic classes, but works with both
        ``AF_XDP`` and ``AF_PACKET`` sockets. See :ref:`Processing Latency <ProcessingLatency>`.
 
    * - <Class>IgnoreRxErrors (Boolean)
@@ -326,7 +371,11 @@ The possible traffic classes are:
        FrameLength, Queues, Priorities, CPUs, Interface, IgnoreRxErrors)
      - All
 
-   * - XDP options (Xdp*, TxTimeStampEnabled) and ``SocketType: AF_XDP``
+   * - UMEM sizing (Mem*, XdpNum*Descs, XdpUnalignedMode), see :ref:`UMEM sizing <UmemSizing>`
+     - TsnHigh, TsnLow, Rtc, Rta, GenericL2 (with ``SocketType: AF_XDP``)
+
+   * - AF_XDP options (XdpSkbMode, XdpZcMode, XdpWakeupMode, XdpBusyPollMode, TxTimeStampEnabled)
+       and ``SocketType: AF_XDP``
      - TsnHigh, TsnLow, Rtc, Rta, GenericL2
 
    * - Tx Launch Time (TxTimeEnabled, TxTimeOffsetNS)
@@ -381,6 +430,32 @@ Starting point for OPC/UA:
 - https://github.com/Linutronix/RTC-Testbench/tree/main/tests/opcua
 
 At minimum MAC and IP addresses as well as network interface names have to be adjusted.
+
+.. _UmemSizing:
+
+UMEM sizing and layout rules
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The UMEM of an AF_XDP traffic class is sized in one of two ways:
+
+- Default sizing, when none of the sizing options is set: 8192 chunks of 4096 bytes (a UMEM of
+  32 MiB), aligned to 4096 bytes, no ``MemBufferHeadroom``, rings of 4096 entries.
+- Full customization: all the sizing options are set, ``MemChunkSize``, ``MemNumChunks``,
+  ``MemChunkAlignment``, ``MemBufferHeadroom``, ``XdpNumFillDescs``, ``XdpNumRxDescs``,
+  ``XdpNumTxDescs`` and ``XdpNumCompDescs``. They are taken as they are: no option is derived from
+  another one. A configuration with only some of them is rejected and the missing ones are
+  printed.
+
+``XdpUnalignedMode`` selects a mode, not a size: it can be set with either. The options do not
+apply to ``AF_PACKET``: they are ignored.
+
+Every option is checked when it is parsed, on its own; the error message states the requirements:
+
+- ``MemChunkSize`` is a power of 2 from 2 KiB to the base page size of the system.
+- ``MemNumChunks`` is a number from 1 to ``2^32 - 1``.
+- ``MemChunkAlignment`` is a power of 2 up to the base page size.
+- ``MemBufferHeadroom`` is at most the base page size minus 256.
+- The four ring sizes are powers of 2 from 1 to ``2^31``: the kernel takes 32 bits.
 
 Network interface configuration
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
