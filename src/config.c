@@ -82,7 +82,8 @@ static const struct config_app_option global_options[] = {
 
 /*
  * Checks of the UMEM sizing options, run when they are parsed: the rules of a single option. The
- * messages state the requirements, so that a wrong value can be corrected from them.
+ * rules between several options are checked by config_sanity_check_mem_sizing(). The messages
+ * state the requirements, so that a wrong value can be corrected from them.
  */
 static bool config_check_chunk_size(const char *key, size_t value)
 {
@@ -1202,7 +1203,11 @@ static enum config_mem_sizing config_mem_sizing(const struct traffic_class_confi
  * they are. No option is derived from another one.
  *
  * Returns -EINVAL if the sizing cannot be resolved: a partial set of the sizing options, or fewer
- * chunks than Fill ring entries (no chunk to split off for every Rx chunk).
+ * chunks than Fill ring entries (no chunk to split off for every Rx chunk). Both are also rejected
+ * by config_sanity_check_mem_sizing(), with a message that names the options: the user gets
+ * the message from there, and these checks are redundant for an accepted configuration. They are
+ * kept so that a resolved layout is always consistent, whoever calls this function, and so that
+ * the split of the chunks is read together with the condition that makes it possible.
  */
 int config_resolve_xdp_mem(const struct traffic_class_config *tc_config,
 			   struct xdp_mem_config *mem_config)
@@ -1635,6 +1640,161 @@ static bool config_check_keys(const char *traffic_class, enum security_mode mode
 }
 
 /*
+ * Check the UMEM sizing of an AF_XDP traffic class: minimum and maximum values only, nothing is
+ * derived. The rules of a single option are checked when it is parsed (config_check_*()), the
+ * rules between several options here, in three groups: between the sizing options, with the
+ * kernel limits, then with the other options of the class. The name is the prefix of the options
+ * of the class.
+ *
+ * Assumption: every sizing option that is set passed its parse-time check, so the rules of a
+ * single option are not repeated here: chunk size a power of 2 from XDP_MIN_CHUNK_SIZE to the base
+ * page size, alignment a power of 2 up to the base page size, headroom up to the base page size
+ * minus XDP_PACKET_HEADROOM, number of chunks from 1 to UINT32_MAX and ring sizes powers of 2. The
+ * arithmetic below relies on it: no division by zero, no wrap of the subtractions. The
+ * assumption holds for every configuration read from a file, and for the defaults.
+ */
+static bool config_sanity_check_mem_sizing(const struct traffic_class_config *conf,
+					   const char *name)
+{
+	const size_t frames_per_cycle = conf->num_frames_per_cycle;
+	/*
+	 * The mirror re-transmits the frames it receives and gives their chunks back to the Fill
+	 * ring only after the Tx completion, so the frames of two cycles are in flight at a time.
+	 *
+	 * Assumption: the Tx completion of the frames of a cycle is seen within the next cycle.
+	 * The rule has no margin for a slower completion: a setup where it can take longer, e.g.
+	 * a copy mode driver, has to size the Fill, Tx and Completion rings larger.
+	 */
+	const size_t cycles_in_flight = conf->rx_mirror_enabled ? 2 : 1;
+	struct xdp_mem_config mem_cfg;
+
+	/* All or nothing: a partial set is rejected, with the options missing. */
+	if (config_mem_sizing(conf) == CONFIG_MEM_SIZING_PARTIAL) {
+		struct config_mem_sizing_option opts[CONFIG_MEM_NUM_SIZING_OPTIONS];
+
+		config_mem_sizing_options(conf, opts);
+		fprintf(stderr,
+			"%sMem*/XdpNum*Descs options have to be set all or none of them, missing:",
+			name);
+		for (size_t i = 0; i < CONFIG_MEM_NUM_SIZING_OPTIONS; i++)
+			if (opts[i].value == CONFIG_MEM_UNSET)
+				fprintf(stderr, " %s%s", name, opts[i].option);
+		fprintf(stderr, "\n");
+		return false;
+	}
+
+	/*
+	 * After the partial set, the only reason for a failure is that there are fewer chunks than
+	 * Fill ring entries: the Fill ring is filled with Rx chunks when the socket is created. The
+	 * resolved values the message needs are set when the function fails.
+	 */
+	if (config_resolve_xdp_mem(conf, &mem_cfg)) {
+		fprintf(stderr, "%sMemNumChunks (%zu) must be >= %sXdpNumFillDescs (%zu)!\n", name,
+			mem_cfg.num_chunks, name, mem_cfg.xdp_num_fill_descs);
+		return false;
+	}
+
+	/* 1. Between the sizing options (the chunks against the Fill ring are checked above) */
+
+	/* Chunks must not overlap. */
+	if (mem_cfg.chunk_alignment < mem_cfg.chunk_size) {
+		fprintf(stderr, "%sMemChunkAlignment (%zu) must be >= %sMemChunkSize (%zu)!\n",
+			name, mem_cfg.chunk_alignment, name, mem_cfg.chunk_size);
+		return false;
+	}
+
+	/* 2. With the kernel limits */
+
+	/*
+	 * Every buffer, Rx and Tx, has the layout the kernel gives to Rx buffers: the headroom,
+	 * then XDP_PACKET_HEADROOM, whose last bytes hold the metadata, then the frame. The chunk
+	 * size is at least XDP_MIN_CHUNK_SIZE, so the subtraction cannot wrap. The data has to
+	 * start inside the chunk: the same condition as mem_pool_create(), which rejects a headroom
+	 * that leaves no byte of data.
+	 */
+	if (mem_cfg.buffer_headroom >= mem_cfg.chunk_size - XDP_PACKET_HEADROOM) {
+		fprintf(stderr, "%sMemBufferHeadroom (%zu) + %u must be < %sMemChunkSize (%zu)!\n",
+			name, mem_cfg.buffer_headroom, XDP_PACKET_HEADROOM, name,
+			mem_cfg.chunk_size);
+		return false;
+	}
+
+	/*
+	 * The kernel counts the UMEM in chunks of MemChunkSize, in 32 bits (net/xdp/xdp_umem.c):
+	 * every MemNumChunks chunk takes MemChunkAlignment bytes. Both are powers of 2, so the
+	 * division is exact.
+	 */
+	if (mem_cfg.num_chunks > UINT32_MAX / (mem_cfg.chunk_alignment / mem_cfg.chunk_size)) {
+		fprintf(stderr,
+			"%sMemNumChunks x %sMemChunkAlignment / %sMemChunkSize must be <= %" PRIu32
+			"!\n",
+			name, name, name, UINT32_MAX);
+		return false;
+	}
+
+	/* 3. With the other options of the class */
+
+	/* The frame fits behind the headroom and XDP_PACKET_HEADROOM, checked above. */
+	if (conf->frame_length >
+	    mem_cfg.chunk_size - XDP_PACKET_HEADROOM - mem_cfg.buffer_headroom) {
+		fprintf(stderr,
+			"%sMemBufferHeadroom (%zu) + %u + %sFrameLength (%zu) must be <= "
+			"%sMemChunkSize (%zu)!\n",
+			name, mem_cfg.buffer_headroom, XDP_PACKET_HEADROOM, name,
+			conf->frame_length, name, mem_cfg.chunk_size);
+		return false;
+	}
+
+	/*
+	 * The rings hold the frames of one cycle: the reference sends them in one batch and the
+	 * mirror receives (and re-transmits) them in one batch. The mirror Fill, Tx and Completion
+	 * rings hold the frames of the cycles in flight (see cycles_in_flight above).
+	 */
+	const struct {
+		const char *option;
+		size_t value;
+		size_t cycles;
+	} rings[] = {
+		{"XdpNumFillDescs", mem_cfg.xdp_num_fill_descs, cycles_in_flight},
+		{"XdpNumRxDescs", mem_cfg.xdp_num_rx_descs, 1},
+		{"XdpNumTxDescs", mem_cfg.xdp_num_tx_descs, cycles_in_flight},
+		{"XdpNumCompDescs", mem_cfg.xdp_num_comp_descs, cycles_in_flight},
+	};
+
+	for (size_t j = 0; j < ARRAY_SIZE(rings); j++) {
+		/* value / cycles >= frames_per_cycle, without overflowing the product */
+		if (rings[j].value / rings[j].cycles < frames_per_cycle) {
+			fprintf(stderr, "%s%s (%zu) must be >= %zu x %sNumFramesPerCycle (%zu)!\n",
+				name, rings[j].option, rings[j].value, rings[j].cycles, name,
+				frames_per_cycle);
+			return false;
+		}
+	}
+
+	/*
+	 * The reference cycles through its Tx buffers, one per Tx chunk: a Tx buffer must not be
+	 * reused while its frame is still queued in the Tx ring, so there have to be at least as
+	 * many Tx buffers as Tx ring entries. The mirror transmits from its Rx buffers: it needs no
+	 * Tx buffers, even if the sizing leaves none.
+	 *
+	 * Assumption: a Tx buffer is free again once its frame has left the Tx ring. The rule does
+	 * not cover a frame that the kernel has taken from the Tx ring but not completed yet: with
+	 * a driver that reads the buffer after that (zero-copy mode), the Tx buffers have to
+	 * outnumber the Tx ring entries by the frames that can be in that state.
+	 */
+	if (!conf->rx_mirror_enabled && mem_cfg.num_tx_chunks < mem_cfg.xdp_num_tx_descs) {
+		fprintf(stderr,
+			"%sMemNumChunks (%zu) must be >= %sXdpNumFillDescs (%zu) + %sXdpNumTxDescs "
+			"(%zu) on the reference!\n",
+			name, mem_cfg.num_chunks, name, mem_cfg.xdp_num_fill_descs, name,
+			mem_cfg.xdp_num_tx_descs);
+		return false;
+	}
+
+	return true;
+}
+
+/*
  * Perform configuration sanity checks. This includes:
  *   - Traffic classes
  *   - Frame lengths
@@ -1905,26 +2065,51 @@ bool config_sanity_check(bool mirror_enabled)
 	}
 
 	for (int i = 0; i < NUM_FRAME_TYPES; ++i) {
-		enum socket_type sk_type = app_config.classes[i].socket_type;
+		const struct traffic_class_config *conf = &app_config.classes[i];
 		const char *name = stat_frame_type_to_string(i);
 
-		if (sk_type == SOCKET_TYPE_DPDK) {
+		/* The socket type checks apply to every class, active or not. */
+		if (conf->socket_type == SOCKET_TYPE_DPDK) {
 			fprintf(stderr, "%sSocketType: DPDK is not supported!\n", name);
 			return false;
 		}
-		if (sk_type == SOCKET_TYPE_AF_XDP && !(BIT(i) & TC_XDP)) {
+
+		/*
+		 * SocketType is an option of every class (TC_ALL), so AF_XDP can be set for a class
+		 * without AF_XDP support, e.g. DcpSocketType: AF_XDP.
+		 */
+		if (!(BIT(i) & TC_XDP) && conf->socket_type == SOCKET_TYPE_AF_XDP) {
 			fprintf(stderr, "%sSocketType: AF_XDP is not supported for this class!\n",
 				name);
 			return false;
 		}
-		/* The frame number is limited by the meta data, which EtherCAT does not use. */
-		if (config_is_tc_active(i) &&
-		    app_config.classes[i].num_frames_per_cycle > META_DATA_MAX_FRAMES_PER_CYCLE &&
-		    !(i == GENERICL2_FRAME_TYPE &&
-		      app_config.classes[i].protocol_type == ETHERCAT_PROTOCOL_TYPE)) {
-			fprintf(stderr, "%sNumFramesPerCycle must not exceed %u!\n", name,
-				META_DATA_MAX_FRAMES_PER_CYCLE);
-			return false;
+
+		/* The remaining checks apply to the active classes only. */
+		if (!config_is_tc_active(i))
+			continue;
+
+		/*
+		 * AF_XDP in a class with AF_XDP support: check the AF_XDP options of the class.
+		 * With AF_PACKET they do not apply: they are ignored.
+		 */
+		if ((BIT(i) & TC_XDP) && conf->socket_type == SOCKET_TYPE_AF_XDP) {
+			if (!config_sanity_check_mem_sizing(conf, name))
+				return false;
+		}
+
+		/*
+		 * Every class but EtherCAT: the frame number within the cycle is carried in
+		 * META_DATA_FRAME_NUMBER_BITS bits of the meta data, which limits the frames per
+		 * cycle. EtherCAT does not use the meta data and has no such limit. For AF_XDP the
+		 * rings must also hold the frames of a cycle, which is checked above, before this
+		 * limit.
+		 */
+		if (!(i == GENERICL2_FRAME_TYPE && conf->protocol_type == ETHERCAT_PROTOCOL_TYPE)) {
+			if (conf->num_frames_per_cycle > META_DATA_MAX_FRAMES_PER_CYCLE) {
+				fprintf(stderr, "%sNumFramesPerCycle must not exceed %u!\n", name,
+					META_DATA_MAX_FRAMES_PER_CYCLE);
+				return false;
+			}
 		}
 	}
 	return true;

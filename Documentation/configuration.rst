@@ -469,6 +469,32 @@ Every option is checked when it is parsed, on its own; the error message states 
 - ``MemBufferHeadroom`` is at most the base page size minus 256.
 - The four ring sizes are powers of 2 from 1 to ``2^31``: the kernel takes 32 bits.
 
+The rules between several options are checked when the configuration is loaded, for the enabled
+classes only:
+
+- ``MemChunkAlignment`` is not below ``MemChunkSize``. Chunks of 2048 bytes with a 4096 byte
+  alignment leave half of every page unused.
+- ``MemBufferHeadroom`` plus the 256 bytes of ``XDP_PACKET_HEADROOM`` plus ``FrameLength`` has to
+  fit into a chunk.
+- The four rings hold at least ``NumFramesPerCycle`` entries.
+- The mirror needs twice as much: ``XdpNumFillDescs``, ``XdpNumTxDescs`` and ``XdpNumCompDescs``
+  have to hold at least ``2 x NumFramesPerCycle`` entries. The mirror receives the frames of a
+  cycle in one batch, transmits them in place through its Tx ring and gives their chunks back to
+  the Fill ring only once their Tx completion is seen, normally one cycle later. With room for one
+  cycle only, the Fill ring is empty when the frames of the next cycle arrive and the kernel drops
+  them. The Rx ring is emptied every cycle and needs ``NumFramesPerCycle`` entries only. This
+  assumes that the Tx completion of the frames of a cycle is seen within the next cycle, there is
+  no margin for a slower one: a setup where the completion can take longer, e.g. a copy mode
+  driver, has to size these three rings larger.
+- ``MemNumChunks`` is at least ``XdpNumFillDescs``, on the reference at least ``XdpNumFillDescs +
+  XdpNumTxDescs``: one Tx buffer per Tx ring entry. This assumes that a Tx buffer is free again
+  once its frame has left the Tx ring. It does not cover a frame that the kernel took from the
+  Tx ring but did not complete yet: with a driver that reads the buffer after that (zero-copy
+  mode), the Tx buffers have to outnumber the Tx ring entries by the frames that can be in that
+  state.
+- The kernel counts the UMEM in chunks of ``MemChunkSize``, at most ``2^32 - 1`` of them:
+  ``MemNumChunks x MemChunkAlignment / MemChunkSize`` must not exceed it.
+
 Network interface configuration
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
