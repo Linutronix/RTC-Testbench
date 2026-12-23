@@ -554,7 +554,10 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		bool result;
 
 		if (config_parse_bool(value, &result)) {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be true, false, 1 or "
+				"0!\n",
+				value, key);
 			return -EINVAL;
 		}
 
@@ -565,7 +568,10 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		long result;
 
 		if (config_parse_int(value, &result)) {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a decimal "
+				"integer!\n",
+				value, key);
 			return -EINVAL;
 		}
 
@@ -576,7 +582,11 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		unsigned long long result;
 
 		if (config_parse_ulong(value, &result)) {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a non-negative "
+				"decimal "
+				"integer of 64 bits!\n",
+				value, key);
 			return -EINVAL;
 		}
 
@@ -587,7 +597,11 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		unsigned long long result;
 
 		if (config_parse_ulong(value, &result)) {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a non-negative "
+				"decimal "
+				"integer, without unit!\n",
+				value, key);
 			return -EINVAL;
 		}
 
@@ -623,7 +637,11 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		uint64_t result;
 
 		if (config_parse_time(value, &result)) {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a non-negative "
+				"integer "
+				"of nanoseconds, or followed by s, ms or us, e.g. 1ms!\n",
+				value, key);
 			return -EINVAL;
 		}
 
@@ -677,7 +695,11 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		errno = 0;
 		tmp = strtoul(value, &endptr, 16);
 		if (errno != 0 || endptr == value || *endptr != '\0') {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a hexadecimal "
+				"number, "
+				"e.g. 0x8892!\n",
+				value, key);
 			return -EINVAL;
 		}
 
@@ -723,7 +745,11 @@ static int config_store_value(const struct config_app_option *opt, void *base, c
 		int *num = (int *)(base + opt->length_offset);
 
 		if (config_parse_cpu_list(value, cpus, WORKLOAD_MAX, num)) {
-			fprintf(stderr, "The value for '%s' is invalid!\n", key);
+			fprintf(stderr,
+				"The value '%s' for '%s' is invalid: it must be a list of 1 to %d "
+				"CPU "
+				"numbers separated by spaces or commas, e.g. 2,3!\n",
+				value, key, WORKLOAD_MAX);
 			return -EINVAL;
 		}
 
