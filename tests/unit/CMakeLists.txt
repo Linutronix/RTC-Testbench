@@ -90,3 +90,21 @@ target_link_libraries(mem_test ${CMOCKA_LIBRARIES})
 
 add_test(NAME mem_test COMMAND mem_test)
 
+add_executable(utils_test
+  utils_test.c
+  ${CMAKE_SOURCE_DIR}/src/utils.c)
+
+target_compile_options(utils_test PRIVATE -Wall -Wextra -Wno-sign-compare -Wshadow -std=gnu99 -Wvla -Wmissing-prototypes)
+target_compile_definitions(utils_test PRIVATE -D_GNU_SOURCE)
+
+target_include_directories(utils_test PRIVATE
+  ${CMAKE_SOURCE_DIR}/src
+  ${PROJECT_BINARY_DIR}
+  ${CMOCKA_INCLUDE_DIRS}
+  ${LIBBPF_INCLUDE_DIRS}
+  ${LIBXDP_INCLUDE_DIRS}
+  ${LIBCRYPTO_INCLUDE_DIRS})
+
+target_link_libraries(utils_test ${CMOCKA_LIBRARIES})
+
+add_test(NAME utils_test COMMAND utils_test)

@@ -170,9 +170,13 @@ static int generic_l2_rx_frame(void *data, unsigned char *frame_data, size_t len
 
 	if (l2_config->socket_type == SOCKET_TYPE_AF_XDP) {
 		/* Re-add vlan tag */
-		if (vlan_tag_missing)
-			insert_vlan_tag(frame_data, len, l2_config->ether_type,
-					l2_config->vid | l2_config->pcp << VLAN_PCP_SHIFT);
+		if (vlan_tag_missing &&
+		    insert_vlan_tag(frame_data, len, xdp_buffer_data_size(thread_context->xsk),
+				    l2_config->ether_type,
+				    l2_config->vid | l2_config->pcp << VLAN_PCP_SHIFT))
+			log_message(
+				LOG_LEVEL_WARNING,
+				"GenericL2Rx: No room to re-add the VLAN tag for the mirror!\n");
 
 		/* Swap mac addresses inline */
 		swap_mac_addresses(frame_data, len);

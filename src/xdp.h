@@ -139,6 +139,16 @@ struct xdp_gen_config {
 	enum protocol_type protocol_type;
 };
 
+/*
+ * Bytes of the Data part of a buffer, Rx or Tx (they have the same layout), counted from the first
+ * byte of the frame (after the configured buffer headroom and XDP_PACKET_HEADROOM) to the end of
+ * the buffer, see mem.h.
+ */
+static inline size_t xdp_buffer_data_size(const struct xdp_socket *xsk)
+{
+	return mem_pool_buffer_data_size(&xsk->umem.pool);
+}
+
 struct xdp_socket *xdp_open_socket(const struct xdp_config *cfg);
 void xdp_close_socket(struct xdp_socket *xsk, const char *interface, bool skb_mode);
 void xdp_complete_tx_only(struct xdp_socket *xsk);

@@ -51,7 +51,14 @@ static inline int64_t ts_to_ns(const struct timespec *ts)
 void increment_period(struct timespec *time, int64_t period_ns);
 
 void swap_mac_addresses(void *buffer, size_t len);
-void insert_vlan_tag(void *buffer, size_t len, uint16_t ether_type, uint16_t vlan_tci);
+
+/*
+ * Insert a VLAN tag in place into the frame of len bytes at buffer. The frame grows by the size
+ * of the tag, room is the number of bytes available from buffer on (for AF_XDP the data size of
+ * the buffer, see xdp_buffer_data_size()). Returns -ENOSPC and leaves the frame untouched if the
+ * tagged frame does not fit.
+ */
+int insert_vlan_tag(void *buffer, size_t len, size_t room, uint16_t ether_type, uint16_t vlan_tci);
 
 /*
  * This function takes an received Ethernet frame by AF_PACKET sockets and performs two tasks:
