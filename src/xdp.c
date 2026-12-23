@@ -202,6 +202,7 @@ static int xdp_prog_init(const char *interface, const char *xdp_program, int skb
 	ret = xdp_program__attach(prog, if_index, xdp_flags(skb_mode), 0);
 	if (ret) {
 		fprintf(stderr, "xdp_program__attach() failed\n");
+		xdp_program__close(prog);
 		return -EINVAL;
 	}
 
@@ -210,6 +211,8 @@ static int xdp_prog_init(const char *interface, const char *xdp_program, int skb
 	xdp_init.xsks_map = bpf_map__fd(map);
 	if (xdp_init.xsks_map < 0) {
 		fprintf(stderr, "No xsks_map found!\n");
+		xdp_program__detach(prog, if_index, xdp_flags(skb_mode), 0);
+		xdp_program__close(prog);
 		return -EINVAL;
 	}
 
