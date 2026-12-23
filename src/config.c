@@ -2085,7 +2085,13 @@ bool config_sanity_check(bool mirror_enabled)
 		const struct traffic_class_config *conf = &app_config.classes[i];
 		const char *name = stat_frame_type_to_string(i);
 
-		/* The socket type checks apply to every class, active or not. */
+		/*
+		 * The socket type checks apply to every class, active or not.
+		 *
+		 * TODO: DPDK is not supported, so it may not make sense to get this far with it:
+		 * the configuration could be rejected earlier, when the option is parsed or at the
+		 * beginning of the configuration checks, instead of here for every class.
+		 */
 		if (conf->socket_type == SOCKET_TYPE_DPDK) {
 			fprintf(stderr, "%sSocketType: DPDK is not supported!\n", name);
 			return false;

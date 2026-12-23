@@ -77,6 +77,10 @@ struct vlan_header {
  * counter carries the frame number within the cycle in its lower 16 bits and the upper 16 bits of
  * the cycle counter in its upper 16 bits. For the first 2^32 cycles this is identical to plain 32
  * bit counters. The 48 bit cycle counter wraps after 2^48 cycles (about 1115 years at 125 us).
+ *
+ * TODO (6.x release): find a better name than META_DATA_*, to avoid confusion with the pervasive
+ * use of metadata in the AF_XDP code (the XDP metadata of the Rx buffers, struct xdp_meta, and the
+ * Tx metadata, struct xsk_tx_metadata), which is not this one.
  */
 #define META_DATA_FRAME_NUMBER_BITS 16
 #define META_DATA_MAX_FRAMES_PER_CYCLE (1U << META_DATA_FRAME_NUMBER_BITS)
